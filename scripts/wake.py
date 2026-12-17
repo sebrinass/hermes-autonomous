@@ -17,11 +17,11 @@ or mute.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sqlite3
 import sys
-import time
 from pathlib import Path
 
 CAPTURE_EVERY_S = 2 * 3600   # owner sends few messages; 8 was unreachable
@@ -37,7 +37,9 @@ def home() -> Path:
 # Schema lives in followups.py only; sharing its connect() keeps every table in
 # place no matter which entry point touches the DB first.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from followups import NOISE, _get_kv as get_kv, chat_types, connect, owner_ids, send_gate  # noqa: E402
+import followups  # noqa: E402
+from followups import (NOISE, _get_kv as get_kv, _now, _parse_spec,
+                       chat_types, connect, owner_ids, send_gate)  # noqa: E402
 
 
 def owner_id() -> str:
@@ -80,7 +82,7 @@ def count_new_human(conn, since: float) -> int:
 
 
 def wake_line(conn, now: float | None = None) -> str:
-    now = time.time() if now is None else now
+    now = _now() if now is None else now
     # Two clocks: the watermark is the last message already digested (apply sets it
     # to that message's time); kv.last_capture is when the last capture ran. Cadence
     # follows last_capture; DBs from before apply wrote it fall back to the watermark.
@@ -100,6 +102,20 @@ def wake_line(conn, now: float | None = None) -> str:
 
 
 def main() -> int:
+    # wake has no subcommands, so --now is a plain top-level flag.
+    ap = argparse.ArgumentParser(
+        description="Cheap, deterministic wake-gate for the proactivity layer.")
+    ap.add_argument("--now", default="", metavar="SPEC",
+                    help="fake clock: 'now', an ISO time, an epoch, or an offset "
+                         "like +3h / -90m / +2d (default: AUTONOMY_FAKE_NOW, then "
+                         "the real clock)")
+    args = ap.parse_args()
+    if args.now:
+        # Stashed on the followups module, not here: send_gate() takes its time
+        # from followups._now(), so an override kept local to wake would not reach
+        # the gate and the line would stay on the real clock.
+        followups._NOW_OVERRIDE = _parse_spec(args.now)
+
     if not owner_id():
         # No owner configured: wake once so the agent can say so, then stay quiet
         # (the payload is constant, so the monitor gate suppresses repeats).

@@ -97,7 +97,7 @@ def setting(key: str, env: str) -> str:
 
 
 def _is_night(now: float | None = None) -> bool:
-    hour = datetime.fromtimestamp(time.time() if now is None else now, local_tz()).hour
+    hour = datetime.fromtimestamp(_now() if now is None else now, local_tz()).hour
     return hour < 8 or hour >= 23
 
 
@@ -185,6 +185,90 @@ NOISE = (
     "Background process ",
 )
 
+# --- the clock --------------------------------------------------------------
+# The hard part to test is what happens across days: the night window, the 90
+# minute cooldown, a revisit coming due, a diary with one file a day. On a real
+# install that means waiting days; a replay wants to walk them in seconds. So
+# every "what time is it" goes through _now() instead of the wall clock, and
+# --now / AUTONOMY_FAKE_NOW stand in for it. Nothing else here may read the real
+# clock, or a replay would mix the two.
+
+_RELATIVE = re.compile(r"^[+-](\d+(?:\.\d+)?)\s*([smhd])$")
+
+# Set by main() from --now; None means the environment, then the real clock.
+_NOW_OVERRIDE: float | None = None
+# True only while _now() resolves the environment's own spec, so that spec's
+# offsets count from the real clock: there is no fake clock yet to count from.
+_NOW_RESOLVING_ENV = False
+# One parsed spec is good for the whole process: the clock must not drift between
+# two calls inside one run, or digest would report another now than send would.
+_CLOCK_CACHE: dict = {}
+
+
+def _spec_base() -> float:
+    """What a relative spec counts from: the clock in force, or the real clock
+    while the environment's own spec is being resolved."""
+    return _wall() if _NOW_RESOLVING_ENV else _now()
+
+
+def _parse_spec(spec: str) -> float:
+    """A time spec to epoch seconds: 'now', an ISO time (naive = local zone),
+    a POSIX epoch, or an offset from now (+3h, -90m, +2d).
+
+    Raises SystemExit naming the bad spec: silently falling back to the real
+    clock would replay the wrong week, and nothing would say why."""
+    text = (spec or "").strip()
+    if not text:
+        raise SystemExit("empty time spec: give 'now', an ISO time, an epoch or an "
+                         "offset like +3h / -90m / +2d")
+    base = _spec_base()
+    if text.lower() == "now":
+        return base
+    m = _RELATIVE.match(text)
+    if m:
+        seconds = float(m.group(1)) * {"s": 1.0, "m": 60.0, "h": 3600.0,
+                                       "d": 86400.0}[m.group(2)]
+        return base + (seconds if text[0] == "+" else -seconds)
+    if re.fullmatch(r"-?\d+(?:\.\d+)?", text):
+        return float(text)
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        raise SystemExit(f"cannot read {spec!r} as a time: give 'now', an ISO time, "
+                         "an epoch or an offset like +3h / -90m / +2d") from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=local_tz())
+    return parsed.timestamp()
+
+
+def _wall() -> float:
+    """The real wall clock. Only the fake-clock plumbing may call this.
+
+    Everything else goes through _now(), or a replay would mix the two."""
+    return time.time()
+
+
+def _now() -> float:
+    """Current time, or the fake clock: AUTONOMY_FAKE_NOW, then --now (main sets it).
+
+    Replay needs to walk days of state in seconds; everything that asks "what time
+    is it" must ask this, never the wall clock directly, or a replay would mix the
+    two. A spec the environment gives is resolved against the real clock once, then
+    cached, because at that moment nothing else is known yet."""
+    if _NOW_OVERRIDE is not None:
+        return _NOW_OVERRIDE
+    raw = os.environ.get("AUTONOMY_FAKE_NOW", "").strip()
+    if raw:
+        if raw not in _CLOCK_CACHE:
+            global _NOW_RESOLVING_ENV
+            _NOW_RESOLVING_ENV = True
+            try:
+                _CLOCK_CACHE[raw] = _parse_spec(raw)
+            finally:
+                _NOW_RESOLVING_ENV = False
+        return _CLOCK_CACHE[raw]
+    return _wall()
+
 
 def db_path() -> Path:
     home = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
@@ -248,20 +332,20 @@ def connect() -> sqlite3.Connection:
             "(sent_at IS NOT NULL AND sent_at>0) OR "
             "(sent_msg_id IS NOT NULL AND sent_msg_id<>''))"
         )
-        conn.execute("INSERT INTO kv(k,v) VALUES('sends_backfilled',?)", (str(time.time()),))
+        conn.execute("INSERT INTO kv(k,v) VALUES('sends_backfilled',?)", (str(_now()),))
         conn.commit()
     # --persist writes settings.json; this is the half that reads it back. A board
     # that was rebuilt (or migrated to another install) starts empty, and a silence
     # the owner asked to keep must survive that. No-op unless it is still in the
     # future and later than what the board holds.
     try:
-        revived = silence.restore(conn, (load_settings() or {}).get("silence"))
+        revived = silence.restore(conn, (load_settings() or {}).get("silence"), _now())
     except Exception:  # noqa: BLE001 - a broken settings file must not break the board
         revived = None
     if revived:
         conn.execute(
             "INSERT INTO log(run_at,kind,payload) VALUES(?,?,?)",
-            (time.time(), "silence", json.dumps(
+            (_now(), "silence", json.dumps(
                 {"action": "restore", "source": revived["source"],
                  "reason": revived["reason"], "until": revived["until"],
                  "persist": True}, ensure_ascii=False)),
@@ -276,23 +360,12 @@ def _iso(ts: float | None) -> str:
 
 
 def _parse(when: str) -> float:
-    if not when:
-        raise SystemExit("empty time")
-    if when.lower() in ("now",):
-        return time.time()
-    if when.startswith("+") and when.endswith("h"):
-        return time.time() + float(when[1:-1]) * 3600
-    if when.startswith("+") and when.endswith("d"):
-        return time.time() + float(when[1:-1]) * 86400
-    d = datetime.fromisoformat(when)
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=local_tz())
-    return d.timestamp()
+    return _parse_spec(when)
 
 
 def _get_wm(conn) -> float:
     r = conn.execute("SELECT last_ts FROM watermark WHERE surface='messages'").fetchone()
-    return r["last_ts"] if r else time.time() - 12 * 3600
+    return r["last_ts"] if r else _now() - 12 * 3600
 
 
 def _set_wm(conn, ts: float) -> None:
@@ -363,7 +436,7 @@ def muted_whys(conn, now: float | None = None) -> dict[str, str]:
     Lives here, not in wake.py: cron runs this file via runpy with no sys.path
     entry for scripts/, so it must never import its siblings.
     """
-    now = time.time() if now is None else now
+    now = _now() if now is None else now
     rows = conn.execute(
         "SELECT why, outcome, COUNT(*) AS n FROM followups "
         "WHERE sent_at IS NOT NULL AND sent_at>=? AND why IS NOT NULL "
@@ -414,7 +487,7 @@ def send_gate(conn, now: float | None = None) -> dict:
     sendable: due ids nothing holds back, ascending
     hold:     why nothing is sendable although something is due, else None
     """
-    now = time.time() if now is None else now
+    now = _now() if now is None else now
     night = _is_night(now)
     silenced = silence.effective(conn, now)
     cooling = (now - _get_kv(conn, "last_send", 0.0)) < SEND_COOLDOWN_S
@@ -447,9 +520,9 @@ def cmd_digest(args) -> int:
     conn = connect()
     wm = since = _get_wm(conn)
     if args.hours:
-        since = max(since, time.time() - args.hours * 3600)
+        since = max(since, _now() - args.hours * 3600)
     msgs, last_ts = _messages_since(since)
-    now = time.time()
+    now = _now()
     gate = send_gate(conn, now)
     active = []
     for r in conn.execute("SELECT * FROM followups WHERE status='active' ORDER BY revisit_at").fetchall():
@@ -509,7 +582,7 @@ def cmd_add(args) -> int:
         "hint=excluded.hint,revisit_at=excluded.revisit_at "
         "RETURNING id",
         (args.key, args.kind, why, args.subject, args.quote, args.hint or "",
-         _parse(args.revisit_at), time.time()),
+         _parse(args.revisit_at), _now()),
     )
     print(json.dumps({"ok": True, "id": cur.fetchone()[0]}))
     return 0
@@ -532,7 +605,7 @@ def cmd_list(args) -> int:
 
 def cmd_due(args) -> int:
     conn = connect()
-    ts = _parse(args.at) if args.at else time.time()
+    ts = _parse(args.at) if args.at else _now()
     rows = conn.execute(
         "SELECT * FROM followups WHERE status='active' AND COALESCE(revisit_at,0)<=? "
         "ORDER BY revisit_at", (ts,)
@@ -550,10 +623,10 @@ def cmd_checked(args) -> int:
         print(json.dumps({"ok": False, "error": f"no followup {args.id}"}))
         raise SystemExit(2)
     backoff = min(86400 * (2 ** min(r["checks"], 3)), 7 * 86400)
-    nxt = _parse(args.snooze) if args.snooze else time.time() + backoff
+    nxt = _parse(args.snooze) if args.snooze else _now() + backoff
     conn.execute(
         "UPDATE followups SET checks=checks+1, last_checked=?, revisit_at=? WHERE id=?",
-        (time.time(), nxt, args.id),
+        (_now(), nxt, args.id),
     )
     print(json.dumps({"ok": True, "id": args.id, "next": _iso(nxt)}))
     return 0
@@ -617,7 +690,7 @@ def cmd_dm_target(_args) -> int:
 def cmd_mark(args) -> int:
     """Advance the wake gate: 'capture' after extraction, 'sent' after a message."""
     conn = connect()
-    now = time.time()
+    now = _now()
     keys = []
     if args.capture:
         _set_kv(conn, "last_capture", now)
@@ -642,7 +715,7 @@ def cmd_sent(args) -> int:
         print(json.dumps({"ok": False, "error": "msg-id required: the send failed, do not mark it sent"}))
         raise SystemExit(2)
     conn = connect()
-    now = time.time()
+    now = _now()
     cur = conn.execute(
         "UPDATE followups SET sent_at=?, sent_msg_id=?, checks=checks+1, "
         "sends=sends+1, sent_text=?, revisit_at=? WHERE id=?",
@@ -768,7 +841,7 @@ def cmd_send(args) -> int:
             # a real run would have had. The followups rows stay untouched — no
             # sends, no sent_at — because a line in outbox/ is not a message that
             # went out, and the next review must still be free to send it for real.
-            now = time.time()
+            now = _now()
             p = record_shadow(ids, text, target, now)
             _set_kv(conn, "last_send", now)
             return done(0, ok=True, shadow=True, recorded=False,
@@ -781,14 +854,14 @@ def cmd_send(args) -> int:
             # It may well have gone out; only the message_id is missing. Start the
             # cooldown so the next run does not send it again at once, but leave the
             # items unsent: nothing proves delivery.
-            _set_kv(conn, "last_send", time.time())
+            _set_kv(conn, "last_send", _now())
             return done(3, ok=False, refused="timeout", note="message may have been delivered",
                         ids=ids)
         mid, why = _send_result(rc, out, err)
         if mid is None:
             return done(3, ok=False, error=why, ids=ids)
 
-        now = time.time()
+        now = _now()
         try:
             conn.execute("BEGIN IMMEDIATE")
             for fid in ids:
@@ -834,7 +907,7 @@ def outbox_path(now: float | None = None) -> Path:
 
     Only the path: recording is what creates it. Split off from record_shadow() so
     a caller can point at the file it would write before anything is decided."""
-    ts = time.time() if now is None else now
+    ts = _now() if now is None else now
     return outbox_dir() / f"{datetime.fromtimestamp(ts, local_tz()).strftime('%Y-%m-%d')}.jsonl"
 
 
@@ -843,7 +916,7 @@ def record_shadow(ids: list[int], text: str, target: str, now: float | None = No
 
     One append, one close — shadow mode adds nothing the owner has to delete, and
     the line is the exact thing a real send would have delivered."""
-    ts = time.time() if now is None else now
+    ts = _now() if now is None else now
     p = outbox_path(ts)
     line = {"at": datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds"),
             "ids": list(ids), "text": text, "target": target, "reason": "shadow"}
@@ -894,7 +967,7 @@ def cmd_silence(args) -> int:
     owner's silence; --owner-resume is the owner's chat command lifting everything.
     """
     conn = connect()
-    now = time.time()
+    now = _now()
     if args.owner_resume:
         action = "clear"
         state = None
@@ -1005,7 +1078,7 @@ def _when(v, where: str) -> float:
 
 def _apply(conn, doc: dict) -> dict:
     """Every write of one review run. Caller owns BEGIN/COMMIT/ROLLBACK."""
-    now = time.time()
+    now = _now()
     res: dict = {"added": [], "outcomes": [], "closed": [], "checked": [], "sent": []}
 
     for i, f in enumerate(_list(doc, "new_followups")):
@@ -1318,7 +1391,7 @@ def _timeline(days: int = 7, now: float | None = None) -> list[tuple[float, str,
     touches only the outbox, a decision only the log — so the two are read apart
     and merged here, each filtered by its own clock (`at` in the outbox,
     `run_at` in the log). ``now`` lets a fake clock read history the same way."""
-    floor = (time.time() if now is None else now) - days * 86400
+    floor = (_now() if now is None else now) - days * 86400
     rows: list[tuple[float, str, str]] = []
     for ts, ids, text in _outbox_entries(floor):
         detail = f"ids {','.join(str(i) for i in ids)}"
@@ -1546,7 +1619,7 @@ def _doctor(fix: bool) -> dict:
     # silence: always OK. It is a decision in force, not a broken setting — the only
     # thing worth saying is when it ends and who set it. The reason is left out on
     # purpose: it is free text, and doctor's output stays a fixed shape.
-    st = silence.effective(connect())
+    st = silence.effective(connect(), _now())
     if st:
         check("silence", "OK", f"silenced until {_iso(st['until'])} ({st['source']})")
     else:
@@ -1664,6 +1737,10 @@ def cmd_doctor(args) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--now", default="", metavar="SPEC",
+                   help="fake clock for testing/replay: 'now', an ISO time, an epoch, "
+                        "or an offset like +3h / -90m / +2d (default: AUTONOMY_FAKE_NOW, "
+                        "then the real clock)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     d = sub.add_parser("digest")
@@ -1787,6 +1864,11 @@ def main() -> int:
     dr.set_defaults(fn=cmd_doctor)
 
     args = ap.parse_args()
+    global _NOW_OVERRIDE
+    if args.now:
+        # --now beats the environment: it is the explicit ask of this one run, and an
+        # offset inside it counts from the real clock, the only one known yet.
+        _NOW_OVERRIDE = _parse_spec(args.now)
     rc = args.fn(args)
     return rc if isinstance(rc, int) else 0
 

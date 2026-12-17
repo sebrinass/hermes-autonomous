@@ -210,9 +210,36 @@ def get_timezone(name: str) -> Tuple[Optional[object], Optional[str]]:
         return None, str(exc) or exc.__class__.__name__
 
 
+def _fake_now() -> Optional[datetime]:
+    """AUTONOMY_FAKE_NOW as a datetime, or None when unset.
+
+    The diary is a separate engine, so it reads the same replay environment
+    itself instead of asking the follow-up board: one day boundary is all replay
+    needs here. A bad value raises ConfigError rather than falling back to the
+    real clock, which would write an entry into the wrong day and nothing would
+    explain why.
+    """
+    raw = os.environ.get("AUTONOMY_FAKE_NOW", "").strip()
+    if not raw:
+        return None
+    if raw.lower() == "now":
+        raise ConfigError("AUTONOMY_FAKE_NOW 写成了 'now'：它表示真时钟，请给一个 ISO 时间")
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise ConfigError("AUTONOMY_FAKE_NOW 无法解析为 ISO 时间: %r" % raw) from exc
+
+
 def resolve_now(now: Optional[datetime], tz: Optional[object]) -> datetime:
     """Return a wall-clock datetime; naive `now` is used as given."""
     if now is None:
+        fake = _fake_now()
+        if fake is not None:
+            # A naive spec means "this wall clock in my zone", so pin it to the
+            # configured timezone rather than the machine running the replay.
+            if fake.tzinfo is None and tz is not None:
+                return fake.replace(tzinfo=tz)
+            return fake
         if tz is not None:
             return datetime.now(tz)  # type: ignore[arg-type]
         return datetime.now()
