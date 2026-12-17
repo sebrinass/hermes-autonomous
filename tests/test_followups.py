@@ -1762,6 +1762,20 @@ class OwnerOnlyCommand(Home):
             self.assertEqual(self.run_as("list", user=OWNER, chat="dm"),
                              "This command is only available to the owner.")
 
+    def test_second_identity_is_allowed_and_others_still_refused(self):
+        self.fu("setup", "--owner-id", f"{OWNER},777")
+        self.assertEqual(self.run_as("list", user="777", chat="dm"), "ok")
+        self.assertEqual(self.run_as("list", user="9999", chat="dm"),
+                         "This command is only available to the owner.")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_owner_from_autonomy_env_with_several_ids(self):
+        with mock.patch.dict(os.environ, {"AUTONOMY_OWNER_ID": f"777,{OWNER}"}):
+            self.assertEqual(self.run_as("list", user="777", chat="dm"), "ok")
+            self.assertEqual(self.run_as("list", user=OWNER, chat="dm"), "ok")
+            self.assertEqual(self.run_as("list", user="9999", chat="dm"),
+                             "This command is only available to the owner.")
+
     def test_writes_outside_dm_say_where_the_output_goes(self):
         note = "Note: this command's output is shown in the current chat."
         for raw in ("close 1", "checked 1", "outcome 1 --value accepted",
@@ -1775,6 +1789,99 @@ class OwnerOnlyCommand(Home):
             with self.subTest(raw=raw, chat=chat):
                 self.assertEqual(self.run_as(raw, user=OWNER, chat=chat), "ok")
         self.assertEqual(self.run_as("close 1"), "ok")  # CLI: no chat type, no note
+
+
+class MultiOwner(Home):
+    """owner_id may hold one identity per channel, comma-separated."""
+
+    A = "uid:1000"
+    B = "o9example00-abcdef@im.wechat"
+    C = "00CB5D00000000000000000000000000"
+
+    def setup_multi(self, owner: str):
+        self.fu("setup", "--owner-id", owner, "--dm-target", "push", "--timezone", self.tz)
+
+    def digest(self) -> dict:
+        return json.loads(self.fu("digest").stdout)
+
+    def texts(self) -> list[str]:
+        return [m["text"] for m in self.digest()["messages"]]
+
+    def load_script(self, name: str):
+        spec = importlib.util.spec_from_file_location(f"multi_owner_{Path(name).stem}",
+                                                      ROOT / "scripts" / name)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_single_id_still_reads_only_that_user(self):
+        self.setup_multi(self.A)
+        self.apply({"watermark": WM0})
+        self.state_db([(WM0 + 1, "user", "mine", self.A),
+                       (WM0 + 2, "user", "someone else", self.C)])
+        self.assertEqual(self.texts(), ["mine"])
+
+    def test_digest_reads_every_identity_and_nothing_else(self):
+        self.setup_multi(f"{self.A}, {self.B}")
+        self.apply({"watermark": WM0})
+        self.state_db([(WM0 + 1, "user", "app", self.A),
+                       (WM0 + 2, "assistant", "wechat reply", self.B),
+                       (WM0 + 3, "user", "qq", self.C)])
+        d = self.digest()
+        self.assertEqual([m["text"] for m in d["messages"]], ["app", "wechat reply"])
+        self.assertEqual(d["next_watermark"], WM0 + 2)
+
+    def test_spaces_and_empty_segments_are_ignored(self):
+        self.setup_multi(f"  {self.A} , ,{self.B} ,")
+        self.apply({"watermark": WM0})
+        self.state_db([(WM0 + 1, "user", "app", self.A),
+                       (WM0 + 2, "user", "wechat", self.B)])
+        self.assertEqual(self.texts(), ["app", "wechat"])
+
+    def test_parse_strips_and_dedupes(self):
+        followups = self.load_script("followups.py")
+        with mock.patch.dict(os.environ, {"HERMES_HOME": str(self.home),
+                                          "AUTONOMY_OWNER_ID":
+                                              f" {self.A} , ,{self.B},{self.A}, "}):
+            self.assertEqual(followups.owner_ids(), [self.A, self.B])
+
+    def test_unconfigured_owner_still_raises(self):
+        followups = self.load_script("followups.py")
+        with mock.patch.dict(os.environ, {"HERMES_HOME": str(self.home),
+                                          "AUTONOMY_OWNER_ID": ""}):
+            with self.assertRaises(SystemExit):
+                followups.owner_ids()
+
+    def test_env_owner_id_accepts_several_ids(self):
+        self.setup_multi(self.A)
+        self.apply({"watermark": WM0})
+        self.state_db([(WM0 + 1, "user", "app", self.A),
+                       (WM0 + 2, "user", "wechat", self.B)])
+        with mock.patch.dict(self.env, {"AUTONOMY_OWNER_ID": f"{self.A},{self.B}"}):
+            self.assertEqual(self.texts(), ["app", "wechat"])
+
+    def test_wake_counts_every_identity(self):
+        self.setup_multi(f"{self.A},{self.B}")
+        now = time.time()
+        self.state_db([(now - 30, "user", "app", self.A),
+                       (now - 20, "user", "wechat", self.B),
+                       (now - 10, "user", "someone else", self.C)])
+        with mock.patch.dict(os.environ, {"HERMES_HOME": str(self.home),
+                                          "AUTONOMY_OWNER_ID": ""}):
+            wake = self.load_script("wake.py")
+            self.assertEqual(wake.count_new_human(self.db(), now - 60), 2)
+        # End to end: the gate wakes on messages from the second identity too.
+        c = self.db()
+        c.execute("INSERT INTO watermark(surface,last_ts) VALUES('messages',?)", (now - 60,))
+        c.execute("INSERT INTO kv(k,v) VALUES('last_capture',?)", (str(now - 3 * 3600),))
+        c.commit()
+        self.assertEqual(self.wake(), "capture")
+
+    def test_doctor_reports_identity_count(self):
+        self.setup_multi(f"{self.A},{self.B}")
+        rep = json.loads(self.run_cli(FOLLOWUPS, "doctor", "--json").stdout)
+        detail = next(c["detail"] for c in rep["checks"] if c["name"] == "settings.owner_id")
+        self.assertIn("2 identities", detail)
 
 
 class ApplyValidation(Home):

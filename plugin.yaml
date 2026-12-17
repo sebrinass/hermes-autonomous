@@ -1,8 +1,8 @@
 name: hermes-autonomous
-version: "0.7.3"
+version: "0.8.0"
 description: "Proactive follow-ups for Hermes: it reviews recent conversations, finds things worth returning to (care / utility / risk / curiosity), then stays silent, acts and reports, or asks — with hard noise limits."
 author: xiaok
-update_url: https://github.com/xiaok/hermes-autonomous
+update_url: https://github.com/sebrinass/hermes-autonomous
 requires_hermes: ">=0.22.2"
 provides_commands:
   - followups

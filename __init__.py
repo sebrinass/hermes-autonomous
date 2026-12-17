@@ -37,15 +37,23 @@ def _session_env(name: str) -> str:
         return os.environ.get(name, "")
 
 
-def _owner_id(home: str) -> str:
-    """Same lookup as followups.py: AUTONOMY_OWNER_ID, then settings.json."""
-    if os.environ.get("AUTONOMY_OWNER_ID"):
-        return os.environ["AUTONOMY_OWNER_ID"]
-    try:
-        p = Path(home) / "plugin-data" / "hermes-autonomous" / "settings.json"
-        return str(json.loads(p.read_text(encoding="utf-8")).get("owner_id") or "")
-    except Exception:  # noqa: BLE001 - not set up yet, or unreadable
-        return ""
+def _owner_ids(home: str) -> list[str]:
+    """Same lookup and parsing as followups.py: AUTONOMY_OWNER_ID, then settings.json.
+    One person can own several channel identities, so the value may be a
+    comma-separated list."""
+    raw = os.environ.get("AUTONOMY_OWNER_ID", "")
+    if not raw:
+        try:
+            p = Path(home) / "plugin-data" / "hermes-autonomous" / "settings.json"
+            raw = str(json.loads(p.read_text(encoding="utf-8")).get("owner_id") or "")
+        except Exception:  # noqa: BLE001 - not set up yet, or unreadable
+            return []
+    ids: list[str] = []
+    for part in raw.split(","):
+        part = part.strip()
+        if part and part not in ids:
+            ids.append(part)
+    return ids
 
 
 DENIED = "This command is only available to the owner."
@@ -71,7 +79,7 @@ def _followups_command(raw_args: str) -> str:
     # caller, who already has the files.
     user_id = _session_env("HERMES_SESSION_USER_ID").strip()
     chat_type = _session_env("HERMES_SESSION_CHAT_TYPE").strip().lower()
-    if user_id and user_id != _owner_id(home).strip():
+    if user_id and user_id not in _owner_ids(home):
         return DENIED
 
     args = (raw_args or "").split()

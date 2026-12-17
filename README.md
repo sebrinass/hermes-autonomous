@@ -14,13 +14,17 @@ It is not a digest. It is not a task list. It does not require you to configure 
 
 [中文说明](README.zh-CN.md)
 
+> This is the [`sebrinass` fork](https://github.com/sebrinass/hermes-autonomous) of
+> [`xiaok/hermes-autonomous`](https://github.com/xiaok/hermes-autonomous), maintained for our own use.
+> The plugin keeps its original name and MIT license.
+
 ---
 
 ## Install
 
 You don't install anything. Just tell your agent:
 
-> Install the plugin `xiaok/hermes-autonomous`, enable it, configure it for this chat, and create the
+> Install the plugin `sebrinass/hermes-autonomous`, enable it, configure it for this chat, and create the
 > review cron job.
 
 It installs the plugin, writes your local settings, copies the cron helpers and schedules the loop.
@@ -31,9 +35,9 @@ Nothing identifying lives in this repo — your ids end up in
 <summary>Manual install — five commands (if your agent can't do it)</summary>
 
 ```bash
-hermes plugins install xiaok/hermes-autonomous --enable
+hermes plugins install sebrinass/hermes-autonomous --enable
 PLUGIN=~/.hermes/plugins/hermes-autonomous
-python3 $PLUGIN/scripts/followups.py setup --owner-id <id> --dm-target telegram:<id>
+python3 $PLUGIN/scripts/followups.py setup --owner-id <id[,id2,...]> --dm-target telegram:<id>
 cp $PLUGIN/cron/*.py ~/.hermes/scripts/
 hermes cron create "*/15 * * * *" "Read $PLUGIN/prompts/review.md and follow it" \
   --name "proactive follow-ups" --monitor-script followup-wake.py \
@@ -144,7 +148,9 @@ The conversations in `scenarios/` are made-up examples; they do not belong to an
 
 ## Your data
 
-- Only sessions that belong to **your** user id are read, and by default only your DM with Hermes:
+- Only sessions that belong to **your** user id(s) are read. One person can be several ids — one per
+  channel (the app, WeChat, QQ, ...): give them comma-separated, e.g.
+  `followups.py setup --owner-id id1,id2`. By default only your DM with Hermes is read:
   your messages there and Hermes' replies. Group chats, threads, forum topics and channels
   (Discord/Slack threads, Telegram forum-group topics — i.e. any session Hermes records as
   `chat_type='group'`, `'thread'`, `'forum'` or `'channel'`; a Telegram private-chat topic stays
@@ -158,7 +164,7 @@ The conversations in `scenarios/` are made-up examples; they do not belong to an
 ## What it touches (disclosure)
 
 - **Reads** the Hermes session database `~/.hermes/state.db` — read-only, only sessions owned by your
-  user id: user and assistant turns in your DM; group, thread, forum and channel sessions (all
+  user id(s): user and assistant turns in your DM; group, thread, forum and channel sessions (all
   members' messages) only with `include_groups`.
 - **Reads** Hermes' cron job store `~/.hermes/cron/jobs.json` (read-only) when `doctor` runs — also
   once at the end of `setup` — to find this plugin's job. If the store can't be read it falls back to

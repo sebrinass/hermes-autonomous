@@ -60,6 +60,8 @@ MAX_SENT_TEXT_DIGEST = 300  # shown to the review agent
 
 # Who owns this install lives in settings.json (or AUTONOMY_OWNER_ID), never in
 # the repo: only the owner's own sessions are read (DM only unless include_groups).
+# owner_id may list one identity per channel, comma-separated: the same person is
+# a different sessions.user_id on the app, WeChat, QQ, ...
 SETTINGS_KEYS = ("owner_id", "dm_target")
 
 
@@ -93,6 +95,25 @@ def _is_night(now: float | None = None) -> bool:
 
 def owner_id() -> str:
     return setting("owner_id", "AUTONOMY_OWNER_ID")
+
+
+def owner_ids() -> list[str]:
+    """Every identity that belongs to the owner, in order.
+
+    Hermes stores a different sessions.user_id per channel (app uid:1000, a WeChat
+    openid, a QQ uin, ...), so ``owner_id`` may be a comma-separated list. Spaces
+    around each id and empty segments are ignored, duplicates collapse. A single id
+    parses to a one-element list, so old installs behave exactly as before; an
+    unconfigured owner still raises SystemExit (via owner_id())."""
+    raw = owner_id()
+    ids: list[str] = []
+    for part in raw.split(","):
+        part = part.strip()
+        if part and part not in ids:
+            ids.append(part)
+    # Only separators/whitespace: keep the old "matches no session" behavior
+    # rather than building an invalid empty IN ().
+    return ids or [raw]
 
 
 def chat_types() -> tuple[str, ...]:
@@ -241,6 +262,7 @@ def _messages_since(since: float) -> tuple[list[dict], float | None]:
     if not state.exists():
         return [], None
     types = chat_types()
+    owners = owner_ids()
     c = sqlite3.connect(f"file:{state}?mode=ro", uri=True, timeout=30)
     c.row_factory = sqlite3.Row
     rows = c.execute(
@@ -251,11 +273,12 @@ def _messages_since(since: float) -> tuple[list[dict], float | None]:
           AND m.content IS NOT NULL AND length(trim(m.content)) > 0
           -- Sessions owned by the owner, DM only by default. A group session's
           -- 'user' turns can be other members: only read them with include_groups.
-          AND s.chat_type IN ({','.join('?' * len(types))}) AND s.user_id = ?
+          AND s.chat_type IN ({','.join('?' * len(types))})
+          AND s.user_id IN ({','.join('?' * len(owners))})
           AND m.content NOT LIKE '[Cron delivery:%'
         ORDER BY m.timestamp ASC
         """,
-        (since, *types, owner_id()),
+        (since, *types, *owners),
     ).fetchall()
     out = []
     last_ts = None
@@ -1169,7 +1192,13 @@ def _doctor(fix: bool) -> dict:
     cur = load_settings()
     for key, env in (("owner_id", "AUTONOMY_OWNER_ID"), ("dm_target", "AUTONOMY_DM_TARGET")):
         if os.environ.get(env) or cur.get(key):
-            check(f"settings.{key}", "OK", "set" + (f" (from {env})" if os.environ.get(env) else ""))
+            detail = "set"
+            if key == "owner_id":
+                n = len(owner_ids())
+                if n > 1:
+                    detail += f" ({n} identities)"
+            check(f"settings.{key}", "OK",
+                  detail + (f" (from {env})" if os.environ.get(env) else ""))
         else:
             check(f"settings.{key}", "FAIL",
                   f"missing: run followups.py setup --{key.replace('_', '-')} …")
@@ -1321,7 +1350,9 @@ def main() -> int:
     oc.set_defaults(fn=cmd_outcome)
 
     su = sub.add_parser("setup")
-    su.add_argument("--owner-id", default="")
+    su.add_argument("--owner-id", default="",
+                    help="your user id(s); comma-separated for several channels "
+                         "(app, WeChat, QQ, ...)")
     su.add_argument("--dm-target", default="")
     su.add_argument("--timezone", default="", help="IANA name, e.g. Asia/Shanghai")
     su.add_argument("--include-groups", action=argparse.BooleanOptionalAction, default=None,

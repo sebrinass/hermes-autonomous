@@ -37,7 +37,7 @@ def home() -> Path:
 # Schema lives in followups.py only; sharing its connect() keeps every table in
 # place no matter which entry point touches the DB first.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from followups import NOISE, _get_kv as get_kv, chat_types, connect, send_gate  # noqa: E402
+from followups import NOISE, _get_kv as get_kv, chat_types, connect, owner_ids, send_gate  # noqa: E402
 
 
 def owner_id() -> str:
@@ -60,18 +60,20 @@ def count_new_human(conn, since: float) -> int:
     owner = owner_id()
     if not owner:
         return 0
+    ids = owner_ids()
     types = chat_types()
     c = sqlite3.connect(f"file:{state}?mode=ro", uri=True, timeout=30)
     try:
         return c.execute(
             "SELECT COUNT(*) FROM messages m JOIN sessions s ON s.id=m.session_id "
             f"WHERE m.timestamp>? AND m.role='user' AND s.chat_type IN ({','.join('?' * len(types))}) "
-            "AND s.user_id=? AND m.content NOT LIKE '[Cron delivery:%' "
+            f"AND s.user_id IN ({','.join('?' * len(ids))}) "
+            "AND m.content NOT LIKE '[Cron delivery:%' "
             "AND m.content NOT LIKE '[INTERNAL%' AND m.content NOT LIKE '[ASYNC%' "
             # Whatever digest drops as noise must not count here either, or it wakes
             # a capture that digests nothing and never moves the cursor past it.
             + "AND ltrim(m.content) NOT LIKE ? " * len(NOISE),
-            (since, *types, owner, *(n + "%" for n in NOISE)),
+            (since, *types, *ids, *(n + "%" for n in NOISE)),
         ).fetchone()[0]
     finally:
         c.close()

@@ -10,13 +10,16 @@
 
 [English README](README.md)
 
+> 这是 [`xiaok/hermes-autonomous`](https://github.com/xiaok/hermes-autonomous) 的
+> [`sebrinass` fork](https://github.com/sebrinass/hermes-autonomous)，我们自己维护。插件名和 MIT 许可保持不变。
+
 ---
 
 ## 安装
 
 你不用装任何东西，直接跟你的 agent 说：
 
-> 帮我装插件 `xiaok/hermes-autonomous` 并启用，配好当前这个会话，然后建好复盘的定时任务。
+> 帮我装插件 `sebrinass/hermes-autonomous` 并启用，配好当前这个会话，然后建好复盘的定时任务。
 
 它会自己完成安装、写本地配置、拷 cron 脚本、建好任务。仓库里不存任何身份信息——你的 id 只落在本机的
 `~/.hermes/plugin-data/hermes-autonomous/settings.json`（权限 0600）。
@@ -25,9 +28,9 @@
 <summary>手动安装 —— 五条命令（agent 搞不定时再用）</summary>
 
 ```bash
-hermes plugins install xiaok/hermes-autonomous --enable
+hermes plugins install sebrinass/hermes-autonomous --enable
 PLUGIN=~/.hermes/plugins/hermes-autonomous
-python3 $PLUGIN/scripts/followups.py setup --owner-id <your Telegram user id> --dm-target telegram:<chat_id>
+python3 $PLUGIN/scripts/followups.py setup --owner-id <id[,id2,...]> --dm-target telegram:<chat_id>
 cp $PLUGIN/cron/*.py ~/.hermes/scripts/
 hermes cron create "*/15 * * * *" "Read $PLUGIN/prompts/review.md and follow it" \
   --name "proactive follow-ups" --monitor-script followup-wake.py \
@@ -114,13 +117,13 @@ python3 $PLUGIN/scripts/followups.py doctor --fix
 
 ## 你的数据
 
-- 只读属于**你的 user id** 的会话，默认只读你和 Hermes 的私聊：你发的消息加 Hermes 的回复。群聊、**话题（thread）**、**论坛话题（forum）**和**频道（channel）**默认不读——Hermes 把 Discord/Slack 的话题会话记成 `chat_type='thread'`、Telegram 论坛群的话题记成 `chat_type='forum'`，频道记成 `chat_type='channel'`，它们和群聊一样可能有多人发言（Telegram 私聊里的话题仍按 `dm` 记录）；`followups.py setup --include-groups` 打开后，群聊、话题、论坛话题与频道会话会整段读入——包括其他人说的话。
+- 只读属于**你的 user id** 的会话。一个人可以在不同渠道有多个 id（app、微信、QQ……）——用逗号分隔传给 `followups.py setup --owner-id id1,id2` 或 `AUTONOMY_OWNER_ID`。默认只读你和 Hermes 的私聊：你发的消息加 Hermes 的回复。群聊、**话题（thread）**、**论坛话题（forum）**和**频道（channel）**默认不读——Hermes 把 Discord/Slack 的话题会话记成 `chat_type='thread'`、Telegram 论坛群的话题记成 `chat_type='forum'`，频道记成 `chat_type='channel'`，它们和群聊一样可能有多人发言（Telegram 私聊里的话题仍按 `dm` 记录）；`followups.py setup --include-groups` 打开后，群聊、话题、论坛话题与频道会话会整段读入——包括其他人说的话。
 - 状态存在 `~/.hermes/plugin-data/hermes-autonomous/`（SQLite + 配置，权限 0600），不进仓库。
 - 仓库里**没有**任何 id、名字、聊天记录或个人场景——都在本地配置。
 
 ## 它碰了什么（披露）
 
-- **读**：Hermes 的会话库 `~/.hermes/state.db`，只读，且只读属于你 user id 的会话：私聊里的用户与助手消息；群聊、话题（thread）、论坛话题（forum）与频道（channel）会话（含其他成员的消息）仅在打开 `include_groups` 后读取。
+- **读**：Hermes 的会话库 `~/.hermes/state.db`，只读，且只读属于你 user id（一个或多个）的会话：私聊里的用户与助手消息；群聊、话题（thread）、论坛话题（forum）与频道（channel）会话（含其他成员的消息）仅在打开 `include_groups` 后读取。
 - **读**：运行 `doctor` 时（`setup` 结束时也会跑一次）只读 Hermes 的定时任务库 `~/.hermes/cron/jobs.json`，用来找到本插件的 job；读不了时退回 `hermes cron list`。除此之外只读自己的配置。
 - **写**：自己的数据目录 `~/.hermes/plugin-data/hermes-autonomous/`（SQLite 跟进表 + `settings.json`，权限 0600；另有一个 `send.lock` 文件）。
 - **拷贝**：安装时把两个 cron 脚本（`cron/followup-wake.py`、`cron/followup-digest.py`）复制到 `~/.hermes/scripts/`——由 agent 完成，或你按上面的 `cp` 手动做。job 的 `--script` / `--monitor-script` 就是在这个目录里找的。
