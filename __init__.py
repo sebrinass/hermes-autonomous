@@ -23,6 +23,10 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "scripts" / "followups.py"
 DIARY_SCRIPT = Path(__file__).resolve().parent / "scripts" / "diary.py"
+# silence.py is imported by followups.py and by the stay_silent handler below; the
+# bundled scripts directory is not on sys.path inside the gateway, so put it there.
+if str(SCRIPT.parent) not in sys.path:
+    sys.path.insert(0, str(SCRIPT.parent))
 
 
 def _hermes_home() -> str:
@@ -322,15 +326,96 @@ _DIARY_SEARCH_SCHEMA = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Silence (stay quiet for a while)
+# ---------------------------------------------------------------------------
+
+def silence_tool_enabled() -> bool:
+    """Whether the review agent gets the stay_silent tool.
+
+    The tool is how the *model* asks for quiet; it is deliberately optional.
+    Turning it off never closes the CLI (``followups.py silence``) or the
+    owner's ``/followups pause``, and a silence that is already in force still
+    applies to every send path."""
+    try:
+        env = os.environ.get("AUTONOMY_SILENCE_TOOL", "").strip().lower()
+        if env in ("0", "false", "no", "off"):
+            return False
+        if env in ("1", "true", "yes", "on"):
+            return True
+        p = Path(_hermes_home()) / "plugin-data" / "hermes-autonomous" / "settings.json"
+        return json.loads(p.read_text(encoding="utf-8")).get("silence_tool") is not False
+    except Exception:  # noqa: BLE001 - not set up yet, or unreadable
+        return True
+
+
+def _handle_stay_silent(args: dict | None = None, **_kwargs) -> str:
+    """Ask for quiet: no DM may go out until then. Returns the silence state.
+
+    Never raises: the review reads the returned string, and a traceback there
+    would look like a failed run worth reporting to the owner."""
+    args = args or {}
+    try:
+        reason = str(args.get("reason") or "").strip()
+        if not reason:
+            return "silence needs a reason: what makes now the wrong time to write"
+        cmd = [sys.executable, str(SCRIPT), "silence"]
+        for_s = str(args.get("for") or "").strip()
+        if for_s:
+            cmd += ["--for", for_s]
+        until = str(args.get("until") or "").strip()
+        if until:
+            cmd += ["--until", until]
+        cmd += ["--reason", reason]
+        env = {**os.environ, "HERMES_HOME": _hermes_home()}
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=20)
+        out = (proc.stdout or "").strip()
+        if not out:
+            err = (proc.stderr or "").strip().splitlines()
+            return f"silence: {(err[-1] if err else 'no output')[:300]}"
+        return out
+    except Exception as exc:  # noqa: BLE001 - a tool handler must never raise
+        return _error("silence", exc)
+
+
+_STAY_SILENT_SCHEMA = {
+    "name": "stay_silent",
+    "description": "让接下来一段时间不要给主人发任何主动跟进消息（默认 30 分钟）。"
+                   "静默期间照常记录、更新跟进板，只是不发消息。",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "for": {
+                "type": "string",
+                "description": "静默多久，例如 30m / 2h / 3d；不填 = 30 分钟。",
+            },
+            "until": {
+                "type": "string",
+                "description": "静默到某个绝对时间（ISO），优先于 for。",
+            },
+            "reason": {
+                "type": "string",
+                "description": "为什么现在不该说话，一句话；写进审计日志。",
+                "minLength": 1,
+                "maxLength": 200,
+            },
+        },
+        "required": ["reason"],
+        "additionalProperties": False,
+    },
+}
+
+
 DENIED = "This command is only available to the owner."
 SHOWN_HERE = "Note: this command's output is shown in the current chat."
-_WRITES = {"close", "checked", "outcome", "add"}
+_WRITES = {"close", "checked", "outcome", "add", "pause", "resume"}
 
 _USAGE = (
-    "Usage: /followups [list|due|why|log|doctor [--fix]|close <id>|checked <id>|outcome <id> --value …]\n"
+    "Usage: /followups [list|due|why|log|doctor [--fix]|close <id>|checked <id>|outcome <id> --value …"
+    "|pause [2h]|resume]\n"
     "No arguments = show everything (including closed). why = muted categories + recent decisions; "
-    "log = last 10 reviews; doctor = check config and the cron job (read-only), "
-    "doctor --fix = repair the cron job in place."
+    "log = last 10 reviews and silence changes; doctor = check config and the cron job (read-only), "
+    "doctor --fix = repair the cron job in place. pause [2h] = no messages until then; resume lifts it."
 )
 
 
@@ -349,14 +434,25 @@ def _followups_command(raw_args: str) -> str:
         return DENIED
 
     args = (raw_args or "").split()
-    allowed = {"list", "due", "close", "checked", "outcome", "add", "why", "log", "doctor"}
+    allowed = {"list", "due", "close", "checked", "outcome", "add", "why", "log", "doctor",
+               "pause", "resume"}
     sub = args[0] if args and args[0] in allowed else "list"
     writes = sub in _WRITES or (sub == "doctor" and "--fix" in args)
     note = f"\n{SHOWN_HERE}" if writes and chat_type and chat_type != "dm" else ""
-    cmd = [sys.executable, str(SCRIPT), sub]
-    if sub == "list" and "--all" not in args:
-        cmd.append("--all")
-    cmd += args[1:]
+    if sub in ("pause", "resume"):
+        # Owner's own silence: the model never writes this key, so it cannot lift it.
+        cmd = [sys.executable, str(SCRIPT), "silence", "--source", "owner"]
+        if sub == "resume":
+            # Lifts everything, including the model's own silence and the persisted
+            # copy in settings.json: resume means "speak again".
+            cmd += ["--owner-resume", "--reason", "owner resumed"]
+        elif len(args) > 1 and args[1]:
+            cmd += ["--for", args[1]]
+    else:
+        cmd = [sys.executable, str(SCRIPT), sub]
+        if sub == "list" and "--all" not in args:
+            cmd.append("--all")
+        cmd += args[1:]
 
     try:
         env = {**os.environ, "HERMES_HOME": home}
@@ -377,7 +473,7 @@ def register(ctx) -> None:
         "followups",
         _followups_command,
         description="Show or edit the proactive follow-up board (what I'm quietly tracking)",
-        args_hint="[list|due|why|log|doctor [--fix]|close <id>|checked <id>]",
+        args_hint="[list|due|why|log|doctor [--fix]|close <id>|checked <id>|pause [2h]|resume]",
     )
     ctx.register_command(
         "diary",
@@ -409,6 +505,15 @@ def register(ctx) -> None:
         description="在全部日记里搜索命中的条目。",
         emoji="🔎",
     )
+    if silence_tool_enabled():
+        ctx.register_tool(
+            name="stay_silent",
+            toolset="bubu_autonomy",
+            schema=_STAY_SILENT_SCHEMA,
+            handler=_handle_stay_silent,
+            description="静默一段时间：期间不发任何主动消息（默认 30 分钟）。",
+            emoji="🤫",
+        )
 
 
 __all__ = ["register"]

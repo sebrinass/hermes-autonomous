@@ -182,6 +182,25 @@ goes out; it is never mentioned in a DM or in the final reply.
 - **Not memory**: the diary is the agent's own notebook; it is never fed back into hindsight and
   never treated as confirmed facts about the owner.
 
+## Silence
+
+Not sending is already the default; silence is the version of that which lasts. While it is in
+force, **no** DM may go out — every send path asks the same gate — while capturing, updating the
+board, moving the watermark and writing the diary all keep working.
+
+- **Model**: the review agent calls it when a message would land badly (just wrote something and
+  got a flat reply, the owner is busy, the mood is off, or it simply is not sure).
+  `python3 "$PLUGIN/scripts/followups.py" silence --reason "…" --for 2h`, or the `stay_silent`
+  tool. Default 30 minutes, no upper limit. A call with no arguments *extends* the silence rather
+  than cancelling it, on purpose.
+- **Owner**: `/followups pause 2h` and `/followups resume` in chat. The owner's silence beats the
+  model's, and the model can never lift it — only `resume` does.
+- **Order of the gates**: night wins over silence, silence over the 90-minute cooldown, which wins
+  over a muted category. `doctor` reports what is in force and until when.
+- **Audit**: every change is appended to the board's log, so `/followups log` answers "why was it
+  quiet then?". Turn the tool off with `followups.py setup --no-silence-tool` — the CLI and the
+  `/followups pause` command stay available, and a silence that is already in force still applies.
+
 ## What it touches (disclosure)
 
 - **Reads** the Hermes session database `~/.hermes/state.db` — read-only, only sessions owned by your

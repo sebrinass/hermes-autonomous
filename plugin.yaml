@@ -11,3 +11,4 @@ provides_tools:
   - diary_read
   - diary_write
   - diary_search
+  - stay_silent

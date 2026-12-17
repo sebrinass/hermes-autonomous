@@ -137,6 +137,21 @@ python3 $PLUGIN/scripts/followups.py doctor --fix
 - **回看**：`python3 "$PLUGIN/scripts/diary.py" doctor` / `read`。
 - **它不是记忆**：日记是 agent 自己的本子，不回灌 hindsight，也不被当成关于你的已确认事实。
 
+## 静默（Silence）
+
+不发本来就是默认；静默是「这个默认维持一段时间」。静默期间**任何**主动私聊都发不出去——所有发送出口走同一道门——
+而消息照常收下、跟进板照常更新、watermark 照常推进、日记照常写。
+
+- **模型侧**：刚发过一条被冷淡回应、你明显在忙、气氛不对，或者它自己拿不准时调用
+  `python3 "$PLUGIN/scripts/followups.py" silence --reason "…" --for 2h`，或者用 `stay_silent` 工具。
+  默认 30 分钟，没有上限；不带参数调用是**延长**而不是取消（宁可多静默一次）。
+- **主人侧**：聊天里 `/followups pause 2h` 与 `/followups resume`。主人的静默优先级高于模型的，
+  而且模型**清不掉**主人的静默——只有 resume 能解除。
+- **门的顺序**：夜间 > 静默 > 90 分钟冷却 > 被禁用的类别。`doctor` 会报当前静默到几点、谁设的。
+- **审计**：每次变更都 append 进跟进表的 log，`/followups log` 可以回答「它那时候为什么没说话」。
+  `followups.py setup --no-silence-tool` 只关掉工具；CLI 和 `/followups pause` 始终可用，
+  已经生效的静默同样照旧生效。
+
 ## 它碰了什么（披露）
 
 - **读**：Hermes 的会话库 `~/.hermes/state.db`，只读，且只读属于你 user id（一个或多个）的会话：私聊里的用户与助手消息；群聊、话题（thread）、论坛话题（forum）与频道（channel）会话（含其他成员的消息）仅在打开 `include_groups` 后读取。

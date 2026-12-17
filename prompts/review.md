@@ -30,7 +30,18 @@ The digest has already run the send gate (night 23:00–08:00, 90-minute cooldow
 - **`capture`**: new messages, nothing may be sent. Only update follow-ups. **No DMs at all.** `apply` once (it may contain only `watermark`); final reply per §6.
 - **`quiet`**: no new messages and nothing may be sent. Do not `apply`; final reply per §6.
 
-A due item with `held: true` (`held_reason` `night` / `cooling` / `muted`) is not yours to decide this run: no decision, no snooze. It comes back as sendable once the hold lifts (a muted one stays held until its feedback expires).
+A due item with `held: true` (`held_reason` `night` / `silenced` / `cooling` / `muted`) is not yours to decide this run: no decision, no snooze. It comes back as sendable once the hold lifts (a muted one stays held until its feedback expires).
+
+**Silence** is the coarser version of "not now": when `silenced` is not null in the digest,
+no DM of any kind may go out until `silenced.until`, whatever the individual items are worth.
+Call it when you have just written something that got a lukewarm reply, when the owner is
+obviously busy or in the wrong mood for a message, or whenever you are unsure — silence is the
+safe side. It is also how you close out a run cleanly: `python3 "$PLUGIN/scripts/followups.py"
+silence --reason "…" --for 2h`, or the `stay_silent` tool when it is enabled. While silenced,
+still capture and still `apply` (watermark, follow-ups, outcomes); only sending stops.
+The final reply is `[SILENT]` as usual — the call itself produces nothing for the owner, and it
+says nothing about how the silence ends. Do not call it just because there is nothing to say:
+sending nothing is already the default.
 
 ## 1. What is "worth following up"
 

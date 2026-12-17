@@ -105,15 +105,15 @@ class PluginTestCase(unittest.TestCase):
 
 
 class RegistrationTests(PluginTestCase):
-    def test_register_registers_both_commands_and_three_tools(self):
+    def test_register_registers_both_commands_and_the_diary_tools(self):
         self.assertEqual(set(self.commands), {"followups", "diary"})
-        self.assertEqual(len(self.ctx.tools), 3)
-        self.assertEqual(
-            {tool["name"] for tool in self.ctx.tools},
-            {"diary_read", "diary_write", "diary_search"},
-        )
+        diary = {t["name"] for t in self.ctx.tools if t["toolset"] == "bubu_diary"}
+        self.assertEqual(diary, {"diary_read", "diary_write", "diary_search"})
+        # stay_silent lives in its own toolset; the diary tools never change shape.
+        self.assertNotIn("stay_silent", diary)
         for tool in self.ctx.tools:
-            self.assertEqual(tool["toolset"], "bubu_diary")
+            if tool["toolset"] == "bubu_diary":
+                self.assertIn(tool["name"], diary)
         self.assertEqual(self.commands["diary"]["args_hint"], "[N | search <query>]")
 
     def test_schemas_have_correct_required_parameters(self):

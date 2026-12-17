@@ -20,6 +20,7 @@ apply [--file F]       write back a whole review run (JSON, stdin by default) in
 why                    muted categories + decisions of the last 5 runs (read-only)
 log                    one line per recent review run (read-only)
 doctor [--fix] [--json]  check settings + this plugin's cron job; --fix edits the job in place
+silence [--for 2h]       set / extend / clear the silence (no DM may go out until then)
 """
 
 from __future__ import annotations
@@ -36,6 +37,12 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+# silence.py is stdlib-only and imports nothing from here, so the whole plugin
+# (send gate, wake line, chat command, tool) can share one silence state.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import silence  # noqa: E402
+
 
 def local_tz():
     """Timezone: explicit setting > AUTONOMY_TZ > system local. Never hardcode a zone."""
@@ -133,6 +140,18 @@ def dev_log() -> bool:
     """Developer log as the run's final reply: opt-in (setup --dev-log). The cron job
     delivers that reply to a chat, so on by default it spams real users every 15 min."""
     return (load_settings() or {}).get("dev_log") is True
+
+
+def silence_tool() -> bool:
+    """Whether the review agent gets the ``stay_silent`` tool. Opt-in is off here,
+    not the silence itself: the CLI (``followups.py silence``) always works, and an
+    owner who types ``/followups pause`` is never blocked by this flag."""
+    env = os.environ.get("AUTONOMY_SILENCE_TOOL", "").strip().lower()
+    if env in ("0", "false", "no", "off"):
+        return False
+    if env in ("1", "true", "yes", "on"):
+        return True
+    return (load_settings() or {}).get("silence_tool") is not False
 
 
 def dm_target() -> str:
@@ -359,20 +378,22 @@ def _get_kv(conn, k: str, default: float = 0.0) -> float:
 
 def send_gate(conn, now: float | None = None) -> dict:
     """The one decision on whether a DM may go out now. digest, wake and send all
-    call this; none of them re-derives night / cooldown / mute on its own.
+    call this; none of them re-derives night / silence / cooldown / mute on its own.
 
-    held:     {id: "muted"|"night"|"cooling"} for due items that may not be sent
+    held:     {id: "muted"|"night"|"silenced"|"cooling"} for due items that may not be sent
     sendable: due ids nothing holds back, ascending
     hold:     why nothing is sendable although something is due, else None
     """
     now = time.time() if now is None else now
     night = _is_night(now)
+    silenced = silence.effective(conn, now)
     cooling = (now - _get_kv(conn, "last_send", 0.0)) < SEND_COOLDOWN_S
     muted = muted_whys(conn, now)
     held: dict[int, str] = {}
     sendable: list[int] = []
     for r in conn.execute(f"SELECT id, why FROM followups WHERE {DUE_SQL} ORDER BY id", (now,)):
-        reason = ("muted" if r["why"] in muted else "night" if night
+        reason = ("night" if night else "silenced" if silenced
+                  else "muted" if r["why"] in muted
                   else "cooling" if cooling else None)
         if reason:
             held[r["id"]] = reason
@@ -381,9 +402,15 @@ def send_gate(conn, now: float | None = None) -> dict:
     hold = None
     if held and not sendable:
         reasons = set(held.values())
-        hold = next(x for x in ("night", "cooling", "muted") if x in reasons)
+        # Same order as the refusal order in _send_refusal, so the line the
+        # monitor prints and the reason `send` gives back cannot disagree.
+        hold = next(x for x in ("night", "silenced", "cooling", "muted") if x in reasons)
     return {"now": now, "night": night, "cooling": cooling, "muted": muted,
-            "held": held, "sendable": sendable, "may_send": bool(sendable), "hold": hold}
+            "silenced": bool(silenced), "silence": silenced,
+            "silence_until": silenced["until"] if silenced else None,
+            "silence_source": silenced["source"] if silenced else None,
+            "held": held, "sendable": sendable, "may_send": bool(sendable),
+            "hold": hold}
 
 
 def cmd_digest(args) -> int:
@@ -425,6 +452,11 @@ def cmd_digest(args) -> int:
         "night": gate["night"],
         "cooling": gate["cooling"],
         "muted": gate["muted"],
+        # Nothing may be sent until this time, whatever the items are worth: the
+        # model still captures and updates, it just does not deliver anything.
+        "silenced": ({"until": _iso(gate["silence_until"]),
+                     "source": gate["silence_source"],
+                     "reason": gate["silence"]["reason"]} if gate["silenced"] else None),
         "dev_log": dev_log(),
         "instructions": "See prompts/review.md: to DM the owner use followups.py send (it gates and "
                         "records the send), then write back with one followups.py apply "
@@ -515,8 +547,13 @@ def cmd_setup(args) -> int:
         cur["include_groups"] = args.include_groups
     if args.dev_log is not None:
         cur["dev_log"] = args.dev_log
+    if args.silence_tool is not None:
+        cur["silence_tool"] = args.silence_tool
     cur.setdefault("include_groups", False)
     cur.setdefault("dev_log", False)
+    # silence_tool keeps whatever was stored: an owner's explicit --no-silence-tool
+    # must survive a later setup that does not mention it.
+    cur.setdefault("silence_tool", True)
     settings_path().write_text(json.dumps(cur, indent=2), encoding="utf-8")
     saved = settings_path()
     os.chmod(saved, 0o600)
@@ -591,6 +628,14 @@ def _send_refusal(conn, ids: list[int], text: str) -> tuple[str, str] | None:
         return "night", "no DMs between 23:00 and 08:00"
     if gate["cooling"]:
         return "cooling", f"a DM went out less than {SEND_COOLDOWN_S // 60} minutes ago"
+    if gate["silence_until"]:
+        # After cooling on purpose: the cooldown is a fact about the last message,
+        # the silence is an intent about all of them, and send_gate already gives
+        # that intent priority over everything except night.
+        st = gate["silence"] or {}
+        return "silenced", (f"silenced until {_iso(gate['silence_until'])} "
+                            f"({gate['silence_source'] or 'unknown'}"
+                            + (f": {st['reason']}" if st.get("reason") else "") + ")")
     rows = {r["id"]: r for r in conn.execute(
         f"SELECT id, why, status FROM followups WHERE id IN ({','.join('?' * len(ids))})", ids)}
     hit = sorted(i for i in ids if i in rows and rows[i]["why"] in gate["muted"])
@@ -677,6 +722,11 @@ def cmd_send(args) -> int:
         if refusal:
             return done(2, ok=False, refused=refusal[0], detail=refusal[1])
 
+        # --- delivery seam (silence / shadow) ---
+        # Everything that decides *whether* a message goes out belongs above this
+        # line; everything that decides *how* it goes out (delivery, shadow outbox)
+        # belongs below it.
+
         rc, out, err = _hermes("send", "--to", target, "--json", "--file", "-",
                                timeout=SEND_TIMEOUT_S, stdin=text)
         if rc == 124:
@@ -730,6 +780,68 @@ def cmd_close(args) -> int:
         print(json.dumps({"ok": False, "error": f"no followup {args.id}"}))
         raise SystemExit(2)
     print(json.dumps({"ok": True}))
+    return 0
+
+
+def cmd_silence(args) -> int:
+    """Set, extend or lift the silence. JSON only: this call must never reach the owner.
+
+    A bare call extends (or starts) the silence for the default duration instead of
+    cancelling it — an argumentless invocation is far more likely to be "stay quiet
+    for now" than "speak again", and lifting a seal is what --clear is for.
+    --clear only lifts the source it was told to, so a model can never erase the
+    owner's silence; --owner-resume is the owner's chat command lifting everything.
+    """
+    conn = connect()
+    now = time.time()
+    if args.owner_resume:
+        action = "clear"
+        state = None
+        for key in (silence.MODEL_KEY, silence.OWNER_KEY):
+            silence.store(conn, key, None, now)
+        settings = load_settings()
+        if "silence" in settings:
+            del settings["silence"]
+            p = settings_path()
+            p.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+            os.chmod(p, 0o600)
+        src = "owner"
+    else:
+        src = args.source
+        key = silence.OWNER_KEY if src == "owner" else silence.MODEL_KEY
+        cur = silence.effective(conn, now)
+        if args.clear:
+            state = None
+            action = "clear"
+        else:
+            try:
+                until = silence.parse_spec(now, for_s=args.f, until_iso=args.until)
+            except ValueError as e:
+                print(json.dumps({"ok": False, "error": str(e)}))
+                return 2
+            action = "set" if cur is None or until <= cur["until"] else "extend"
+            state = {"until": until, "reason": (args.reason or "").strip(), "at": now}
+            if args.persist:
+                settings = load_settings()
+                settings["silence"] = {"until": state["until"], "reason": state["reason"],
+                                        "at": state["at"], "source": src}
+                p = settings_path()
+                p.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+                os.chmod(p, 0o600)
+        silence.store(conn, key, state, now)
+    # Append-only audit: after the fact the board must answer "why was it quiet then".
+    conn.execute(
+        "INSERT INTO log(run_at,kind,payload) VALUES(?,?,?)",
+        (now, "silence", json.dumps(
+            {"action": action, "source": src,
+             "reason": (state["reason"] if state else "") or (args.reason or ""),
+             "until": state["until"] if state else None, "persist": bool(args.persist)},
+            ensure_ascii=False)),
+    )
+    live = silence.effective(conn, now)
+    print(json.dumps({"ok": True, "action": action,
+                      "until": _iso(live["until"]) if live else None,
+                      "source": live["source"] if live else None}, ensure_ascii=False))
     return 0
 
 
@@ -987,15 +1099,16 @@ def cmd_watermark(args) -> int:
     return 0
 
 
-def _recent_runs(conn, n: int) -> list[tuple[float, dict]]:
-    """Newest-first (run_at, apply doc). A payload that is not a JSON object reads as {}."""
+def _recent_runs(conn, n: int) -> list[tuple[float, str, dict]]:
+    """Newest-first (run_at, kind, doc). A payload that is not a JSON object reads as {}."""
     out = []
-    for r in conn.execute("SELECT run_at, payload FROM log ORDER BY id DESC LIMIT ?", (n,)):
+    for r in conn.execute("SELECT run_at, kind, payload FROM log ORDER BY id DESC LIMIT ?", (n,)):
         try:
             doc = json.loads(r["payload"] or "")
         except ValueError:
             doc = None
-        out.append((r["run_at"], doc if isinstance(doc, dict) else {}))
+        out.append((r["run_at"], r["kind"] or "apply",
+                   doc if isinstance(doc, dict) else {}))
     return out
 
 
@@ -1017,7 +1130,7 @@ def cmd_why(_args) -> int:
         print("  (none)")
     runs = _recent_runs(conn, 5)
     print("Decisions from the last 5 reviews:")
-    for run_at, doc in runs:
+    for run_at, _kind, doc in runs:
         decisions = [d for d in doc.get("decisions") or [] if isinstance(d, dict)]
         if not decisions:
             print(f"  {_iso(run_at)[:16]}  (no decisions)")
@@ -1032,7 +1145,15 @@ def cmd_why(_args) -> int:
 def cmd_log(_args) -> int:
     conn = connect()
     runs = _recent_runs(conn, 10)
-    for run_at, doc in runs:
+    for run_at, kind, doc in runs:
+        if kind == "silence":
+            # The audit half of the board: "why was it quiet then?" is answered here.
+            until = _iso(doc.get("until")) if doc.get("until") else "-"
+            action = doc.get("action") or "?"
+            src = doc.get("source") or "?"
+            print(f"{_iso(run_at)[:16]}  silence {action:<7}  until={until[:16]}  {src}"
+                  + (f"  {str(doc['reason'])[:40]}" if doc.get("reason") else ""))
+            continue
         decisions = doc.get("decisions") or []
         sent = _sent_ids(doc)
         # The apply doc carries no mode; a run that decided or sent something was a review.
@@ -1210,6 +1331,15 @@ def _doctor(fix: bool) -> dict:
         else:
             check(f"settings.{key}", "OK", f"not set, using default: {default}")
 
+    # silence: always OK. It is a decision in force, not a broken setting — the only
+    # thing worth saying is when it ends and who set it. The reason is left out on
+    # purpose: it is free text, and doctor's output stays a fixed shape.
+    st = silence.effective(connect())
+    if st:
+        check("silence", "OK", f"silenced until {_iso(st['until'])} ({st['source']})")
+    else:
+        check("silence", "OK", "not silenced")
+
     # b. the cron job(s) this plugin owns
     raw, err = _list_cron_jobs()
     jobs: list[dict] = []
@@ -1361,6 +1491,9 @@ def main() -> int:
     su.add_argument("--dev-log", action=argparse.BooleanOptionalAction, default=None,
                     help="write a developer log as each run's final reply (internal "
                          "testing); default off = final reply is [SILENT]")
+    su.add_argument("--silence-tool", action=argparse.BooleanOptionalAction, default=None,
+                    help="register the stay_silent tool for the review agent; "
+                         "the silence itself stays available either way")
     su.set_defaults(fn=cmd_setup)
 
     dmt = sub.add_parser("dm-target")
@@ -1389,6 +1522,22 @@ def main() -> int:
 
     lg = sub.add_parser("log")
     lg.set_defaults(fn=cmd_log)
+
+    sl = sub.add_parser("silence",
+                        help="set / extend / clear the silence: no DM may go out until then")
+    sl.add_argument("--for", dest="f", default="",
+                    help="how long, e.g. 30m, 2h, 3d (default 30 minutes, no upper limit)")
+    sl.add_argument("--until", default="", help="ISO time instead of a duration")
+    sl.add_argument("--reason", default="", help="why it is quiet, for the audit log")
+    sl.add_argument("--persist", action="store_true",
+                    help="also keep it in settings.json so a restart does not lose it")
+    sl.add_argument("--clear", action="store_true",
+                    help="lift the silence this caller owns (never the owner's)")
+    sl.add_argument("--source", choices=("model", "owner"), default="model",
+                    help="whose silence this is: only the /followups command passes owner")
+    sl.add_argument("--owner-resume", action="store_true",
+                    help="owner lifted everything: clears both sources and the persisted copy")
+    sl.set_defaults(fn=cmd_silence)
 
     dr = sub.add_parser("doctor")
     dr.add_argument("--fix", action="store_true",
