@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -336,6 +337,59 @@ class SilenceOn(Home):
         settings = json.loads((self.home / "plugin-data" / "hermes-autonomous" /
                               "settings.json").read_text())
         self.assertEqual(settings["silence"]["reason"], "day off")
+
+    def _wipe_board_silence(self):
+        c = self.db()
+        c.execute("DELETE FROM kv WHERE k IN (?,?)", (silence.MODEL_KEY, silence.OWNER_KEY))
+        c.commit()
+
+    def _persisted(self) -> dict:
+        return json.loads((self.home / "plugin-data" / "hermes-autonomous" /
+                           "settings.json").read_text())["silence"]
+
+    def _edit_persisted(self, **kw):
+        p = self.home / "plugin-data" / "hermes-autonomous" / "settings.json"
+        settings = json.loads(p.read_text())
+        settings["silence"].update(kw)
+        p.write_text(json.dumps(settings))
+
+    def test_persist_is_restored_into_a_rebuilt_board(self):
+        """--persist writes settings.json; a board that lost its kv must get it back."""
+        self.silence("--for", "2h", "--reason", "day off", "--persist")
+        until = self.state()["silenced"]["until"]
+        self._wipe_board_silence()  # a rebuilt install: the file is there, the silence is not
+        # Look at the raw file, not through connect(): opening the board restores it.
+        raw = sqlite3.connect(self.home / "plugin-data" / "hermes-autonomous" / "followups.db")
+        try:
+            row = raw.execute("SELECT v FROM kv WHERE k=?", (silence.MODEL_KEY,)).fetchone()
+            self.assertTrue(row is None or not (row[0] or "").strip())
+        finally:
+            raw.close()
+        # The next process that opens the board restores the persisted copy.
+        restored = self.state()["silenced"]
+        self.assertEqual((restored["source"], restored["until"]), ("model", until))
+        # ...and says so in the audit log, once (the second open finds it already there).
+        log = [json.loads(r["payload"]) for r in self.db().execute(
+            "SELECT payload FROM log WHERE kind='silence' ORDER BY id")]
+        self.assertEqual([e["action"] for e in log], ["set", "restore"])
+        self.state()
+        self.assertEqual(len([json.loads(r["payload"]) for r in self.db().execute(
+            "SELECT payload FROM log WHERE kind='silence'")]), 2, "restored twice")
+
+    def test_an_expired_persisted_silence_never_revives(self):
+        self.silence("--for", "2h", "--reason", "day off", "--persist")
+        self._wipe_board_silence()
+        self._edit_persisted(until=time.time() - 60)  # the copy went stale while it was away
+        self.assertIsNone(self.db().execute(
+            "SELECT v FROM kv WHERE k=?", (silence.MODEL_KEY,)).fetchone())
+        self.assertIsNone(self.state()["silenced"])
+
+    def test_restore_never_shortens_a_later_live_silence(self):
+        self.silence("--for", "4h", "--reason", "long", "--persist")
+        self._edit_persisted(until=time.time() + 600)  # an older copy than the board's
+        self.assertEqual(self.state()["silenced"]["source"], "model")
+        live = self.db().execute("SELECT v FROM kv WHERE k=?", (silence.MODEL_KEY,)).fetchone()
+        self.assertGreater(json.loads(live["v"])["until"], time.time() + 3 * 3600)
 
     def test_doctor_reports_the_silence(self):
         p = self.run_cli(FOLLOWUPS, "doctor", "--json")

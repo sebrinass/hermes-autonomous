@@ -136,9 +136,34 @@ def resolve(now: float, model, owner) -> dict | None:
 def effective(conn, now: float | None = None) -> dict | None:
     """Read both keys off a board and resolve them: the silence in force now."""
     now = time.time() if now is None else now
-    m = conn.execute(f"SELECT v FROM kv WHERE k=?", (MODEL_KEY,)).fetchone()
-    o = conn.execute(f"SELECT v FROM kv WHERE k=?", (OWNER_KEY,)).fetchone()
+    m = conn.execute("SELECT v FROM kv WHERE k=?", (MODEL_KEY,)).fetchone()
+    o = conn.execute("SELECT v FROM kv WHERE k=?", (OWNER_KEY,)).fetchone()
     return resolve(now, m["v"] if m else None, o["v"] if o else None)
+
+
+def restore(conn, persisted, now: float | None = None) -> dict | None:
+    """Put a persisted silence back on the board: the other half of ``--persist``.
+
+    settings.json is the only copy that outlives the database (a rebuilt board, a
+    migrated install), so writing it without ever reading it back is a promise
+    nobody keeps. This runs on every connect and is a no-op unless the persisted
+    entry is still in the future and *later* than what the board already holds —
+    an expired copy never revives, and a fresh CLI call is never overwritten.
+
+    Returns the state that was written, or None when nothing changed.
+    """
+    now = time.time() if now is None else now
+    live = _live(persisted, now)
+    if live is None:
+        return None
+    key = MODEL_KEY if live["source"] == "model" else OWNER_KEY
+    row = conn.execute("SELECT v FROM kv WHERE k=?", (key,)).fetchone()
+    current = _live(row["v"] if row else None, now)
+    if current is not None and current["until"] >= live["until"]:
+        return None
+    store(conn, key, {"until": live["until"], "reason": live["reason"],
+                      "at": live["at"]}, now)
+    return live
 
 
 def store(conn, key: str, state: dict | None, now: float | None = None) -> None:

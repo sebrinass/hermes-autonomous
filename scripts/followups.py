@@ -236,6 +236,22 @@ def connect() -> sqlite3.Connection:
         )
         conn.execute("INSERT INTO kv(k,v) VALUES('sends_backfilled',?)", (str(time.time()),))
         conn.commit()
+    # --persist writes settings.json; this is the half that reads it back. A board
+    # that was rebuilt (or migrated to another install) starts empty, and a silence
+    # the owner asked to keep must survive that. No-op unless it is still in the
+    # future and later than what the board holds.
+    try:
+        revived = silence.restore(conn, (load_settings() or {}).get("silence"))
+    except Exception:  # noqa: BLE001 - a broken settings file must not break the board
+        revived = None
+    if revived:
+        conn.execute(
+            "INSERT INTO log(run_at,kind,payload) VALUES(?,?,?)",
+            (time.time(), "silence", json.dumps(
+                {"action": "restore", "source": revived["source"],
+                 "reason": revived["reason"], "until": revived["until"],
+                 "persist": True}, ensure_ascii=False)),
+        )
     return conn
 
 
