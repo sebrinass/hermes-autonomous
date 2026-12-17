@@ -297,7 +297,8 @@ def connect() -> sqlite3.Connection:
           checks INTEGER DEFAULT 0,
           last_checked REAL,
           note TEXT,
-          created_at REAL
+          created_at REAL,
+          contract TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS watermark (surface TEXT PRIMARY KEY, last_ts REAL);
         CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
@@ -315,7 +316,11 @@ def connect() -> sqlite3.Connection:
     # silent looks and sends alike and cannot answer that.
     for name, decl in (("sent_at", "REAL"), ("sent_msg_id", "TEXT"), ("outcome", "TEXT"),
                        ("sends", "INTEGER NOT NULL DEFAULT 0"),
-                       ("sent_text", "TEXT NOT NULL DEFAULT ''")):
+                       ("sent_text", "TEXT NOT NULL DEFAULT ''"),
+                       # How often it may be spoken. Empty means "open": the old
+                       # behaviour, so a board migrated from an older version keeps
+                       # exactly the rules it had and nothing starts being capped.
+                       ("contract", "TEXT NOT NULL DEFAULT ''")):
         if name not in cols:
             conn.execute(f"ALTER TABLE followups ADD COLUMN {name} {decl}")
     # `sends` was added after the first installs, so rows sent before that migrate
@@ -462,13 +467,39 @@ def _norm_why(v) -> str | None:
     return why if why in WHYS else None
 
 
+def _norm_contract(v) -> str:
+    """How often the item may be spoken, normalized. Empty/None means 'open'.
+
+    A typo must not silently become a promise nobody keeps: an unknown value is an
+    error at the caller (see `add` / `apply`), and 'open' is the only default, so
+    every board written before this column existed keeps its old rules."""
+    text = v.strip().lower() if isinstance(v, str) else ""
+    return text or "open"
+
+
 SEND_COOLDOWN_S = 90 * 60
 SEND_MAX_IDS = 3
 SEND_MAX_LINES = 6
 SEND_TIMEOUT_S = 120
-# Due = the revisit time has come and nothing was sent since it was set.
-DUE_SQL = ("status='active' AND COALESCE(revisit_at,0)<=? "
-           "AND (sent_at IS NULL OR sent_at < revisit_at)")
+# How many times an item may be spoken at all, decided by `contract` and kept in
+# code because a prompt cannot be enforced. `kind` stays a free-form label (health,
+# paperwork, trip, ...) so the two never fight: one item is classified once and
+# promised once, and a new label never needs a new rule.
+#
+#   ''/open   no promise: the revisit decides, the model closes it when it is over
+#   notice    told once and never again: a code, a price, a forecast
+#   reminder  said once and asked once: exercise, a form to hand in, a clinic visit
+#
+# why='care' keeps its own two-send cap from prompts/review.md §3 rule 0, which is
+# about the category rather than the item. The union of both is what is enforced.
+CONTRACTS = ("open", "notice", "reminder")
+# Due = the revisit has come, nothing went out since it was set, and the item has
+# not used up the sends its contract allows.
+DUE_SQL = ("status='active' AND COALESCE(revisit_at,0)<=:ts "
+           "AND (sent_at IS NULL OR sent_at < revisit_at) "
+           "AND NOT ((COALESCE(NULLIF(contract,''),'open')='reminder' OR why='care') "
+           "         AND sends>=2) "
+           "AND NOT (COALESCE(NULLIF(contract,''),'open')='notice' AND sends>=1)")
 
 
 def _get_kv(conn, k: str, default: float = 0.0) -> float:
@@ -486,6 +517,10 @@ def send_gate(conn, now: float | None = None) -> dict:
     held:     {id: "muted"|"night"|"silenced"|"cooling"} for due items that may not be sent
     sendable: due ids nothing holds back, ascending
     hold:     why nothing is sendable although something is due, else None
+
+    A reminder or care row that has already been sent twice is not due at all, so
+    it is held nowhere and never sendable: the cap sits in DUE_SQL, upstream of
+    every gate here.
     """
     now = _now() if now is None else now
     night = _is_night(now)
@@ -494,7 +529,8 @@ def send_gate(conn, now: float | None = None) -> dict:
     muted = muted_whys(conn, now)
     held: dict[int, str] = {}
     sendable: list[int] = []
-    for r in conn.execute(f"SELECT id, why FROM followups WHERE {DUE_SQL} ORDER BY id", (now,)):
+    for r in conn.execute(f"SELECT id, why FROM followups WHERE {DUE_SQL} ORDER BY id",
+                          {"ts": now}):
         reason = ("night" if night else "silenced" if silenced
                   else "muted" if r["why"] in muted
                   else "cooling" if cooling else None)
@@ -529,6 +565,7 @@ def cmd_digest(args) -> int:
         due = r["id"] in gate["held"] or r["id"] in gate["sendable"]
         active.append({
             "id": r["id"], "key": r["key"], "kind": r["kind"], "why": r["why"],
+            "contract": _norm_contract(r["contract"]),
             "subject": r["subject"], "quote": r["quote"], "hint": r["hint"],
             "revisit_at": _iso(r["revisit_at"]),
             "due": due,
@@ -574,18 +611,37 @@ def cmd_add(args) -> int:
     if why is None:
         print(json.dumps({"ok": False, "error": f"why must be {'|'.join(WHYS)}, got {args.why!r}"}))
         raise SystemExit(2)
+    contract = _norm_contract(args.contract)
+    if contract not in CONTRACTS:
+        print(json.dumps({"ok": False, "error":
+                          f"contract must be {'|'.join(CONTRACTS)}, got {args.contract!r}"}))
+        raise SystemExit(2)
     conn = connect()
     cur = conn.execute(
-        "INSERT INTO followups(key,kind,why,subject,quote,hint,revisit_at,created_at) "
-        "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET "
+        "INSERT INTO followups(key,kind,why,subject,quote,hint,revisit_at,created_at,contract) "
+        "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET "
         "why=excluded.why,subject=excluded.subject,quote=excluded.quote,"
-        "hint=excluded.hint,revisit_at=excluded.revisit_at "
+        "hint=excluded.hint,revisit_at=excluded.revisit_at,contract=excluded.contract "
         "RETURNING id",
         (args.key, args.kind, why, args.subject, args.quote, args.hint or "",
-         _parse(args.revisit_at), _now()),
+         _parse(args.revisit_at), _now(), contract),
     )
-    print(json.dumps({"ok": True, "id": cur.fetchone()[0]}))
+    print(json.dumps({"ok": True, "id": cur.fetchone()[0], "contract": contract}))
     return 0
+
+
+def cmd_remind(args) -> int:
+    """`add` for the two shapes an item can take, with the promise spelled out.
+
+    A reminder job has to register itself without learning five flags, and the
+    difference the owner cares about is "ask me once more" versus "just tell me":
+    that is `--contract`. Everything else keeps add's defaults (why=care, +2h).
+    """
+    return cmd_add(argparse.Namespace(
+        key=args.key, kind=args.kind or "reminder",
+        why=args.why or "care", subject=args.subject,
+        quote=args.quote or "", hint=args.hint or "",
+        revisit_at=args.at or "+2h", contract=args.contract or "reminder"))
 
 
 def cmd_list(args) -> int:
@@ -596,8 +652,11 @@ def cmd_list(args) -> int:
     q += " ORDER BY revisit_at"
     rows = conn.execute(q).fetchall()
     for r in rows:
+        contract = _norm_contract(r["contract"])
+        promise = "" if contract == "open" else f" contract={contract}"
         print(f"#{r['id']:<3} [{r['status']:<6}] {_iso(r['revisit_at'])[:16]:<16} "
-              f"{r['why']:<9} {r['subject']}  ({r['kind']}) checks={r['checks']}")
+              f"{r['why']:<9} {r['subject']}  ({r['kind']}{promise}) "
+              f"checks={r['checks']} sends={r['sends']}")
     if not rows:
         print("(none)")
     return 0
@@ -606,9 +665,12 @@ def cmd_list(args) -> int:
 def cmd_due(args) -> int:
     conn = connect()
     ts = _parse(args.at) if args.at else _now()
+    # DUE_SQL, not a second copy of it: the gate and this command must agree on
+    # what is due, so the cap on reminder / care applies here too and the two
+    # cannot drift apart. Named placeholder because DUE_SQL names its own ?.
     rows = conn.execute(
-        "SELECT * FROM followups WHERE status='active' AND COALESCE(revisit_at,0)<=? "
-        "ORDER BY revisit_at", (ts,)
+        f"SELECT * FROM followups WHERE {DUE_SQL} ORDER BY revisit_at",
+        {"ts": ts},
     ).fetchall()
     print(json.dumps([dict(r) | {"revisit_at": _iso(r["revisit_at"])} for r in rows], ensure_ascii=False))
     return 0
@@ -1033,7 +1095,8 @@ class ApplyError(Exception):
 
 
 APPLY_KEYS = ("new_followups", "decisions", "sent", "watermark", "outcomes", "close")
-FOLLOWUP_FIELDS = ("key", "why", "subject", "quote", "revisit_at", "hint", "kind")
+FOLLOWUP_FIELDS = ("key", "why", "subject", "quote", "revisit_at", "hint", "kind",
+                   "contract")
 FOLLOWUP_REQUIRED = ("key", "why", "subject", "kind", "revisit_at")  # same as `add`
 ACTIONS = ("silent", "act_report", "ask")
 OUTCOMES = ("accepted", "ignored", "annoyed", "useless", "unknown")
@@ -1092,18 +1155,22 @@ def _apply(conn, doc: dict) -> dict:
         why = _norm_why(f["why"])
         if why is None:
             raise ApplyError(f"{where}: why must be {'|'.join(WHYS)}, got {f['why']!r}")
+        contract = _norm_contract(f.get("contract"))
+        if contract not in CONTRACTS:
+            raise ApplyError(f"{where}: contract must be {'|'.join(CONTRACTS)}, "
+                             f"got {f.get('contract')!r}")
         revisit = _when(f.get("revisit_at"), f"{where}.revisit_at")
         if revisit < now:
             raise ApplyError(f"{where}.revisit_at: {f.get('revisit_at')!r} is in the past")
         # Same upsert as `add`: sent_at / checks / outcome / status survive.
         row = conn.execute(
-            "INSERT INTO followups(key,kind,why,subject,quote,hint,revisit_at,created_at) "
-            "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET "
+            "INSERT INTO followups(key,kind,why,subject,quote,hint,revisit_at,created_at,contract) "
+            "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET "
             "why=excluded.why,subject=excluded.subject,quote=excluded.quote,"
-            "hint=excluded.hint,revisit_at=excluded.revisit_at "
+            "hint=excluded.hint,revisit_at=excluded.revisit_at,contract=excluded.contract "
             "RETURNING id",
             (f["key"].strip(), f["kind"], why, f["subject"], f.get("quote") or "",
-             f.get("hint") or "", revisit, now),
+             f.get("hint") or "", revisit, now, contract),
         ).fetchone()
         res["added"].append(row[0])
 
@@ -1755,7 +1822,25 @@ def main() -> int:
     a.add_argument("--quote", default="")
     a.add_argument("--hint", default="")
     a.add_argument("--revisit-at", required=True, help="ISO time, 'now', '+12h', '+2d'")
+    a.add_argument("--contract", default="",
+                   help="how often it may be spoken: open (default, the revisit decides) | "
+                        "notice (told once, never again) | reminder (said once, asked once)")
     a.set_defaults(fn=cmd_add)
+
+    rm = sub.add_parser("remind", help="register a reminder job: said once, asked once")
+    rm.add_argument("--key", required=True,
+                    help="a stable identifier; reusing it updates the same item")
+    rm.add_argument("--subject", required=True)
+    rm.add_argument("--at", default="+2h",
+                    help="when to come back (default +2h; 'now', '+12h', '+2d', ISO)")
+    rm.add_argument("--contract", default="reminder",
+                    help="reminder (default: said once, asked once) | notice (told "
+                         "once, never again)")
+    rm.add_argument("--why", default="", help="care|utility|risk|curiosity (default care)")
+    rm.add_argument("--kind", default="", help="free-form label (default: the contract)")
+    rm.add_argument("--quote", default="")
+    rm.add_argument("--hint", default="")
+    rm.set_defaults(fn=cmd_remind)
 
     l = sub.add_parser("list")
     l.add_argument("--all", action="store_true")
