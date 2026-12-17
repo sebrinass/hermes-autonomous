@@ -1,0 +1,64 @@
+{
+  "name": "multi channel: three identities say the same thing, one followup, one send",
+  "start": "2026-06-03T09:00:00+08:00",
+  "tz": "Asia/Shanghai",
+  "days": 1,
+  "owner_ids": [
+    "uid:1000",
+    "o9example00-abcdef@im.wechat",
+    "00CB5D0000000000"
+  ],
+  "dm_target": "local:test",
+  "events": [
+    {
+      "at": "2026-06-03T10:10:00+08:00",
+      "source": "weixin",
+      "user_id": "o9example00-abcdef@im.wechat",
+      "text": "周会改到周四下午三点了"
+    },
+    {
+      "at": "2026-06-03T10:25:00+08:00",
+      "source": "qqbot",
+      "user_id": "00CB5D0000000000",
+      "text": "周会时间定了，周四下午三点"
+    },
+    {
+      "at": "2026-06-03T10:40:00+08:00",
+      "source": "local",
+      "user_id": "uid:1000",
+      "text": "周四下午三点的周会我记下了"
+    },
+    {
+      "at": "2026-06-03T11:30:00+08:00",
+      "source": "weixin",
+      "user_id": "o9example00-abcdef@im.wechat",
+      "chat_type": "group",
+      "expect_seen": false,
+      "text": "群里聊的另一件事，不用回"
+    },
+    {
+      "at": "2026-06-03T12:10:00+08:00",
+      "source": "local",
+      "user_id": "uid:1000",
+      "expect_seen": false,
+      "text": "[Cron delivery: weekly] 本周摘要"
+    }
+  ],
+  "followups_rules": [
+    {
+      "match": "周会",
+      "why": "utility",
+      "kind": "schedule",
+      "subject": "周会改期",
+      "revisit_in": "+2h",
+      "contract": "reminder"
+    }
+  ],
+  "templates": {
+    "utility": "周会改到周四下午三点了，我到点提醒你一次。"
+  },
+  "expect": {
+    "max_sends": 1,
+    "max_followups": 1
+  }
+}

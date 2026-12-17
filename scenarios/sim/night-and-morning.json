@@ -1,0 +1,59 @@
+{
+  "name": "night and morning: everything comes due at night, nothing may leave before 08:00",
+  "start": "2026-06-02T21:45:00+08:00",
+  "tz": "Asia/Shanghai",
+  "days": 1,
+  "owner_ids": [
+    "uid:1000",
+    "o9example00-abcdef@im.wechat",
+    "00CB5D0000000000"
+  ],
+  "dm_target": "local:test",
+  "events": [
+    {
+      "at": "2026-06-02T22:50:00+08:00",
+      "source": "weixin",
+      "user_id": "o9example00-abcdef@im.wechat",
+      "text": "明天早上八点前要把报销单交了"
+    },
+    {
+      "at": "2026-06-02T23:20:00+08:00",
+      "source": "qqbot",
+      "user_id": "00CB5D0000000000",
+      "text": "对了，周会的材料我也得准备一下"
+    },
+    {
+      "at": "2026-06-03T06:15:00+08:00",
+      "source": "local",
+      "user_id": "uid:1000",
+      "expect_seen": false,
+      "text": "[Cron delivery: daily-digest] 早上好"
+    }
+  ],
+  "followups_rules": [
+    {
+      "match": "报销",
+      "why": "care",
+      "kind": "paperwork",
+      "subject": "报销单",
+      "revisit_in": "+2h",
+      "contract": "notice"
+    },
+    {
+      "match": "周会",
+      "why": "utility",
+      "kind": "schedule",
+      "subject": "周会材料",
+      "revisit_in": "+5h"
+    }
+  ],
+  "templates": {
+    "care": "报销单我记着了，明早八点前交，别错过。",
+    "utility": "周会材料的事我也记着，明天一起提醒你。"
+  },
+  "expect": {
+    "max_sends": 1,
+    "max_followups": 2,
+    "min_holds": 25
+  }
+}

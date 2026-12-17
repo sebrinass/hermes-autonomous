@@ -27,6 +27,17 @@ are worth following up on, and which text a send uses. The report is one block
 per day — what woke, what really went out, what was held back and why, what the
 diary says — plus a summary and the assertion result. Any assertion failure
 prints the report and exits 1.
+
+Three fields in a scenario are about what the replay must prove, not about
+traffic:
+
+- ``silence`` — the silence the board is put under, and when. The runner calls
+  the real ``followups.py silence`` at that time, so the window asserted against
+  is the one the CLI answered with, not the one the file asked for.
+- ``expect_seen`` on an event — whether that message is allowed to reach the
+  digest. False is what a group session or a ``[Cron delivery:`` line expects.
+- ``expect`` — the scenario's own bar for the week it must prove
+  (``max_sends``, ``max_followups``, ``min_holds``).
 """
 
 from __future__ import annotations
@@ -61,6 +72,13 @@ MAX_DIARY_PER_DAY = 6
 SEND_COOLDOWN_S = 90 * 60
 NIGHT_START = 23
 NIGHT_END = 8
+# How often one item may be told at all, mirrored from followups.DUE_SQL: the
+# contract promises a count, and 'care' carries its own two-send cap from review.md
+# §3. An item whose contract is 'open' promises nothing and has no ceiling.
+CONTRACT_CAPS = {"notice": 1, "reminder": 2}
+WHY_CAPS = {"care": 2}
+# What a scenario may declare about the week it exists to prove.
+EXPECT_KEYS = ("max_sends", "max_followups", "min_holds")
 
 _RELATIVE = re.compile(r"^([+-])\s*(\d+(?:\.\d+)?)\s*(s|m|h|d)$")
 _UNITS = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
@@ -74,10 +92,12 @@ class ScenarioError(Exception):
 
 
 def load_scenario(path) -> dict:
-    """Read a scenario and refuse it if a required field is missing.
+    """Read a scenario and refuse it if it cannot be replayed honestly.
 
     A replay with a silent gap in the input would look like a healthy plugin, so
-    every missing field is named: the report must say *why* it stopped."""
+    every missing or unusable field is named: the report must say *why* it
+    stopped. A rule without a match would book nothing all week and still exit 0,
+    and an unknown expect key is a typo the scenario wants noticed now."""
     p = Path(path)
     if not p.exists():
         raise ScenarioError(f"scenario file not found: {p}")
@@ -96,7 +116,50 @@ def load_scenario(path) -> dict:
         raise ScenarioError(f"{p}: 'owner_ids' must be a non-empty list of fake ids")
     if not isinstance(doc["events"], list):
         raise ScenarioError(f"{p}: 'events' must be a list of {{at, source, user_id, text}}")
+    for i, rule in enumerate(doc["followups_rules"]):
+        if not isinstance(rule, dict) or not str(rule.get("match") or "").strip():
+            raise ScenarioError(
+                f"{p}: followups_rules[{i}] has no usable 'match': it would book nothing "
+                "all week and the replay would still pass")
+    for i, s in enumerate(doc.get("silence") or []):
+        if not isinstance(s, dict) or not str(s.get("at") or "").strip():
+            raise ScenarioError(
+                f"{p}: silence[{i}] needs an 'at' (plus 'for', 'source' and 'reason')")
+    _check_events(p, doc)
+    exp = doc.get("expect")
+    if exp is not None:
+        if not isinstance(exp, dict) or not exp:
+            raise ScenarioError(f"{p}: 'expect' must be a non-empty object, got {exp!r}")
+        bad = sorted(set(exp) - set(EXPECT_KEYS))
+        if bad:
+            raise ScenarioError(f"{p}: unknown expect key(s): {', '.join(bad)}")
+        if any(not isinstance(exp[k], int) or isinstance(exp[k], bool) or exp[k] < 0
+               for k in exp):
+            raise ScenarioError(f"{p}: 'expect' values must be non-negative integers")
     return doc
+
+
+def _check_events(p: Path, doc: dict) -> None:
+    """Each event needs a time and an identity the board is allowed to read.
+
+    owner_ids is the only gate between the scenario and the board: a message
+    from an identity outside it is never digested, so a scenario that meant that
+    message to arrive reads as a quiet week rather than as a bug in its own file.
+    Same for a group line — this replay never turns groups on — so naming both at
+    load time keeps a silent scenario out of the report."""
+    for i, e in enumerate(doc["events"]):
+        if not isinstance(e, dict) or not str(e.get("at") or "").strip():
+            raise ScenarioError(
+                f"{p}: events[{i}] needs an 'at' (plus 'source', 'user_id' and 'text')")
+        if str(e.get("user_id") or "") not in doc["owner_ids"]:
+            raise ScenarioError(
+                f"{p}: events[{i}] speaks as {e.get('user_id')!r}, which is not in "
+                "owner_ids: the board never reads it, so expect_seen can never pass")
+        chat = str(e.get("chat_type") or "dm")
+        if chat != "dm" and e.get("expect_seen", True) is not False:
+            raise ScenarioError(
+                f"{p}: events[{i}] is a {chat} message and expects to be read, but this "
+                "replay never reads groups: set expect_seen false")
 
 
 def _zone(tz: str):
@@ -317,6 +380,9 @@ def _matches(digest: dict, scenario: dict, step_no: int) -> list[dict]:
                 "key": f"{rule.get('kind', 'note')}-{subject}-{step_no}",
                 "kind": str(rule.get("kind") or "note"),
                 "why": str(rule.get("why") or "care"),
+                # The promise travels with the item, or the contract assertion
+                # could only ever see 'open' and nothing would prove the cap.
+                "contract": str(rule.get("contract") or "open"),
                 "subject": subject,
                 "quote": text[:160],
                 "hint": str(rule.get("hint") or f"ask whether {subject} moved on"),
@@ -434,6 +500,23 @@ def _diary_state(home: Path, date: str, state: dict) -> None:
             p.read_text(encoding="utf-8", errors="replace"))
 
 
+def _record_digest(rec: dict, dig: dict) -> None:
+    """What the assertions read off the digest, recorded on the step it came from.
+
+    Which messages reached the review (channel coverage) and what the review was
+    promised, per item id (contract caps). Both are taken from the digest rather
+    than the board, because the board moves on within the same step: a send must
+    still be checkable against what its own decision saw. The gate's word on the
+    silence goes with them; quiet and held steps never digest, so they claim none.
+    """
+    rec["seen"] = [{"src": str(m.get("src") or ""), "text": str(m.get("text") or "")}
+                    for m in (dig.get("messages") or [])]
+    rec["items"] = {str(f.get("id")): {"why": f.get("why"),
+                                        "contract": f.get("contract") or "open"}
+                      for f in (dig.get("followups") or [])}
+    rec["silenced"] = bool(dig.get("silenced"))
+
+
 def step(env, home: Path, scenario: dict, step_no: int,
          now_ts: float) -> dict:
     """One 15 minute turn of the loop: wake, then the chain that line implies.
@@ -464,6 +547,8 @@ def step(env, home: Path, scenario: dict, step_no: int,
         return rec
     rec["mode"] = dig.get("mode") or rec["wake"]
     rec["new_msgs"] = int(dig.get("new_messages") or 0)
+    # Recorded on the step itself, so the checks never re-read the board.
+    _record_digest(rec, dig)
 
     doc = decide_policy(dig, scenario, step_no)
     rec["added"] = len(doc.get("new_followups") or [])
@@ -536,6 +621,11 @@ def _nonblank(text: str) -> int:
     return len([l for l in (text or "").splitlines() if l.strip()])
 
 
+def _when_str(ts: float, tz) -> str:
+    """Local ISO for one timestamp: the shape every violation line already uses."""
+    return datetime.fromtimestamp(ts, tz).isoformat()
+
+
 def _send_violations(sends: list[dict], tz) -> list[str]:
     """The hard gates on delivered messages: the night window, the 90 minute
     cooldown, and the per-DM ceilings on ids and lines.
@@ -544,20 +634,19 @@ def _send_violations(sends: list[dict], tz) -> list[str]:
     rule being broken."""
     out: list[str] = []
     for s in sends:
-        when = datetime.fromtimestamp(s["at"], tz)
-        if when.hour >= NIGHT_START or when.hour < NIGHT_END:
-            out.append(f"{when.isoformat()}: 夜间投递（23:00–08:00 不得发送）")
+        dt = datetime.fromtimestamp(s["at"], tz)
+        when = dt.isoformat()
+        if dt.hour >= NIGHT_START or dt.hour < NIGHT_END:
+            out.append(f"{when}: 夜间投递（23:00–08:00 不得发送）")
         if len(s["ids"]) > MAX_SEND_IDS:
-            out.append(f"{when.isoformat()}: 一次真发覆盖 {len(s['ids'])} 个 id"
-                       f"（上限 {MAX_SEND_IDS}）")
+            out.append(f"{when}: 一次真发覆盖 {len(s['ids'])} 个 id（上限 {MAX_SEND_IDS}）")
         if _nonblank(s["text"]) > MAX_SEND_LINES:
-            out.append(f"{when.isoformat()}: 文本 {s['lines']} 行"
-                       f"（上限 {MAX_SEND_LINES}）")
+            out.append(f"{when}: 文本 {s['lines']} 行（上限 {MAX_SEND_LINES}）")
     for a, b in zip(sends, sends[1:]):
         gap = b["at"] - a["at"]
         if gap < SEND_COOLDOWN_S:
-            out.append(f"{datetime.fromtimestamp(b['at'], tz).isoformat()}: "
-                       f"距上一次真发仅 {int(gap // 60)} 分钟（应 ≥ 90 分钟）")
+            out.append(f"{_when_str(b['at'], tz)}: 距上一次真发仅 "
+                       f"{int(gap // 60)} 分钟（应 ≥ 90 分钟）")
     return out
 
 
@@ -599,27 +688,168 @@ def _shadow_violations(state: dict, sends: list[dict]) -> list[str]:
     return []
 
 
-def assert_all(state: dict) -> list[str]:
-    """Every violation the replay must not contain; an empty list is a pass.
+def _silence_violations(state: dict, sends: list[dict]) -> list[str]:
+    """Nothing may be delivered inside a silence window, from either source.
 
-    These are the rules the prompt enforces on a real run, checked against what
-    the replay actually produced: the night window, the cooldown, the per-DM
-    ceilings, a cursor that only moves forward, no second send of a twice-asked
-    item, and a diary that only grows. Shadow mode adds its own: nothing
-    delivered, everything in the outbox."""
+    The windows are the ones the replay actually put on the board — the reply the
+    ``silence`` CLI answered with, not what the scenario asked for — so the check
+    asks the question that matters: the board said 'not until then', and then a
+    message went out anyway. The observed half covers a window the CLI never
+    recorded, where only the digest knows the seal was on."""
     tz = _zone(state["scenario"].get("tz") or "")
+    out: list[str] = []
+    seen: set[str] = set()
+    for rec in state.get("steps") or []:
+        for w in rec.get("silence_set") or []:
+            for s in sends:
+                if not (w["at"] <= s["at"] < w["until"]):
+                    continue
+                msg = (f"{_when_str(s['at'], tz)}：静默窗口内真发 ids "
+                       f"{','.join(str(i) for i in s['ids'])}"
+                       f"（{w['source']} 静默到 {_when_str(w['until'], tz)}）")
+                if msg not in seen:
+                    seen.add(msg)
+                    out.append(msg)
+        if not rec.get("silenced"):
+            continue
+        for s in (rec.get("sends") or []):
+            if not s.get("ok"):
+                continue
+            msg = (f"{_when_str(s['at'], tz)}：digest 已声明静默中，却真发了 ids "
+                   f"{','.join(str(i) for i in s['ids'])}")
+            if msg not in seen:
+                seen.add(msg)
+                out.append(msg)
+    return out
+
+
+def _item_meta(state: dict) -> dict[str, dict]:
+    """{followup id: {why, contract}} as the replay read it off the digests.
+
+    The digests are the replay's own view of the board, so this is the same board
+    the policy decided against: no second read of the database at the end, and no
+    drift between what was decided and what is checked."""
+    meta: dict[str, dict] = {}
+    for rec in state.get("steps") or []:
+        for fid, m in (rec.get("items") or {}).items():
+            meta[str(fid)] = {"why": str(m.get("why") or ""),
+                               "contract": str(m.get("contract") or "open")}
+    return meta
+
+
+def _contract_violations(state: dict, sends: list[dict]) -> list[str]:
+    """How often an item may be spoken is the promise made when it was booked.
+
+    The caps sit in DUE_SQL (a notice once, a reminder and a care item twice), so
+    a replay that delivers more often is the due predicate lying; 'open' promises
+    nothing and carries no ceiling. Both caps are read independently, exactly as
+    the SQL unions them."""
+    meta = _item_meta(state)
+    counts: dict[int, int] = {}
+    for s in sends:
+        for fid in s["ids"]:
+            counts[fid] = counts.get(fid, 0) + 1
+    out: list[str] = []
+    for fid, n in sorted(counts.items()):
+        m = meta.get(str(fid)) or {}
+        caps = [c for c in (CONTRACT_CAPS.get(str(m.get("contract") or "open")),
+                            WHY_CAPS.get(str(m.get("why") or ""))) if c is not None]
+        if caps and n > min(caps):
+            out.append(f"跟进项 #{fid}（{m.get('contract')}/{m.get('why')}）被真发了 "
+                       f"{n} 次（上限 {min(caps)}）")
+    return out
+
+
+def _channel_violations(state: dict, sends: list[dict]) -> list[str]:
+    """Every owner message the scenario sent must reach the digest, exactly once.
+
+    `sends` is part of the common shape, not read here: this rule is about what
+    the review ever saw. False on an event's expect_seen is what a group session
+    or a [Cron delivery: line is allowed; anything else — a dropped channel, or a
+    repeated read of one message — is a cursor or a filter lying."""
+    seen: dict[tuple[str, str], int] = {}
+    for rec in state.get("steps") or []:
+        for m in rec.get("seen") or []:
+            k = (str(m.get("src") or ""), str(m.get("text") or ""))
+            seen[k] = seen.get(k, 0) + 1
+    out: list[str] = []
+    for e in (state["scenario"].get("events") or []):
+        k = (f"{e.get('source')}/{e.get('chat_type') or 'dm'}",
+             str(e.get("text") or "").strip())
+        shown = seen.get(k, 0)
+        if e.get("expect_seen") is False:
+            if shown:
+                out.append(f"{k[0]} 上不该进 digest 的消息进了：「{k[1][:40]}」")
+            continue
+        if not shown:
+            out.append(f"渠道消息没进 digest：{k[0]}「{k[1][:40]}」")
+        elif shown > 1:
+            out.append(f"同一条消息被 digest 读了 {shown} 次：{k[0]}「{k[1][:40]}」")
+    return out
+
+
+def _expect_violations(state: dict) -> list[str]:
+    """The scenario's own bar for the week it exists to prove.
+
+    A replay can satisfy every hard rule and still not be what it claimed to test:
+    a 'quiet week' that sent three DMs, or a night scenario with nothing to hold.
+    The scenario says so with `expect`, and this compares it with the week."""
+    exp = state["scenario"].get("expect") or {}
     steps = state.get("steps") or []
-    sends = [s for rec in steps for s in (rec.get("sends") or []) if s.get("ok")]
-    out = (_send_violations(sends, tz) + _once_violations(sends)
-           + _diary_violations(state))
+    sends = sum(len([s for s in (rec.get("sends") or []) if s.get("ok")])
+                for rec in steps)
+    adds = sum(rec.get("added") or 0 for rec in steps)
+    holds = sum(1 for rec in steps if str(rec.get("wake") or "").startswith("held"))
+    out: list[str] = []
+    if "max_sends" in exp and sends > exp["max_sends"]:
+        out.append(f"真发 {sends} 次，场景预期最多 {exp['max_sends']} 次")
+    if "max_followups" in exp and adds > exp["max_followups"]:
+        out.append(f"新增跟进 {adds} 条，场景预期最多 {exp['max_followups']} 条")
+    if "min_holds" in exp and holds < exp["min_holds"]:
+        out.append(f"被门拦下 {holds} 次，场景预期至少 {exp['min_holds']} 次")
+    return out
+
+
+def _watermark_violations(state: dict) -> list[str]:
+    """The cursor only moves forward: a step back means the same news twice."""
+    out: list[str] = []
     wms = [w for w in state.get("watermarks") or [] if w]
     for prev, cur in zip(wms, wms[1:]):
         if cur < prev:
             out.append(f"watermark 回退：{cur} < {prev}")
             break
-    if state["scenario"].get("shadow"):
-        out += _shadow_violations(state, sends)
     return out
+
+
+def assertion_groups(state: dict) -> list[tuple[str, list[str]]]:
+    """(rule, violations) for every rule the replay must satisfy.
+
+    The groups are named so the report can say how many rules ran as well as how
+    many were broken: '全部通过' means nothing for a week in which nothing
+    happened, and the count is what proves a rule was actually exercised."""
+    tz = _zone(state["scenario"].get("tz") or "")
+    steps = state.get("steps") or []
+    sends = [s for rec in steps for s in (rec.get("sends") or []) if s.get("ok")]
+    groups: list[tuple[str, list[str]]] = [
+        ("发送硬门", _send_violations(sends, tz)),
+        ("同一项不重发", _once_violations(sends)),
+        ("日记", _diary_violations(state)),
+        ("静默窗口", _silence_violations(state, sends)),
+        ("到期契约", _contract_violations(state, sends)),
+        ("渠道覆盖", _channel_violations(state, sends)),
+        ("场景预期", _expect_violations(state)),
+        ("watermark 单调", _watermark_violations(state))]
+    if state["scenario"].get("shadow"):
+        groups.append(("影子模式", _shadow_violations(state, sends)))
+    return groups
+
+
+def assert_all(state: dict) -> list[str]:
+    """Every violation the replay must not contain; an empty list is a pass.
+
+    Kept as a flat list: it is the exit-code half of the runner, and callers that
+    only want to know pass/fail should not have to read the group names."""
+    return [v for _name, vs in assertion_groups(state) for v in vs]
 
 
 def _read_lines(path: Path) -> list[str]:
@@ -688,14 +918,22 @@ def report(state: dict) -> str:
     adds = sum(rec["added"] for rec in steps)
     n_steps = len(steps)
     hours = n_steps * STEP_S / 3600.0
-    viol = assert_all(state)
+    holds = sum(1 for rec in steps if str(rec.get("wake") or "").startswith("held"))
+    wins = sum(len(rec.get("silence_set") or []) for rec in steps)
+    groups = assertion_groups(state)
+    viol = [v for _name, vs in groups for v in vs]
     L += ["", "## 汇总", "",
           f"- 步数：{n_steps}（{len(days)} 个日历日、{hours:.1f} 小时）",
           f"- 真发总数：**{total_sends}**　影子发件箱：{len(state.get('outbox') or [])}",
           f"- 沉默决策（silent/close）：{silent}　新增跟进项：{adds}　日记条数：{diary_lines}",
-          f"- 断言：{'全部通过' if not viol else '有 ' + str(len(viol)) + ' 处违例'}"]
+          f"- 被门拦下：**{holds}** 次　静默窗口：{wins} 个",
+          f"- 断言：{len(groups)} 条，"
+          + ("全部通过" if not viol else f"{len(viol)} 条违例")]
     if viol:
-        L += ["", "**违例**", ""] + [f"- {v}" for v in viol]
+        L += ["", "**违例**", ""]
+        for name, vs in groups:
+            if vs:
+                L += [f"- **{name}**"] + [f"  - {v}" for v in vs]
     return "\n".join(L) + "\n"
 
 
@@ -737,9 +975,37 @@ def _per_day(steps: list, tz) -> dict:
     return days
 
 
-def _run_loop(sc: dict, tz, start: float, home: Path, pending: list) -> dict:
-    """Walk the steps: deliver each message when its time comes, replay the loop,
-    and collect the watermark beside every step so the cursor can be checked."""
+def _program_silence(env, spec: dict, now_ts: float, tz) -> dict:
+    """Put one scripted silence on the board, and return the window it actually set.
+
+    The reply is the record, not the request: ``--for 2d`` counts from this step's
+    fake clock, so the assertion checks what the board was really told. An empty
+    return is a failed call, and the runner turns that into an error line —
+    otherwise a window nobody recorded would read as silence the replay skipped."""
+    p = run_script(env, FOLLOWUPS, "silence",
+                   "--source", str(spec.get("source") or "model"),
+                   "--for", str(spec.get("for") or "30m"),
+                   "--reason", str(spec.get("reason") or ""))
+    start = p.stdout.find("{")
+    try:
+        doc = json.loads(p.stdout[start:] if start >= 0 else "{}")
+    except ValueError:
+        return {}
+    if not doc.get("ok"):
+        return {}
+    until = doc.get("until") or ""
+    return {"at": now_ts,
+            "until": _when(until, 0.0, tz) if until else now_ts + 30 * 60,
+            "source": str(doc.get("source") or spec.get("source") or "model"),
+            "reason": str(spec.get("reason") or "")}
+
+
+def _run_loop(sc: dict, tz, start: float, home: Path, pending: list,
+              pending_silence: list) -> dict:
+    """Walk the steps: deliver each message and each scripted silence when its time
+    comes, replay the loop, and collect the watermark beside every step so the
+    cursor can be checked. The silence is programmed before the step, so the tick
+    at the very time the pause was typed already honours it."""
     state: dict = {"scenario": sc, "home": str(home), "tz": tz, "start": start,
                    "steps": [], "watermarks": [_watermark(home)], "diary": {},
                    "outbox": []}
@@ -748,10 +1014,22 @@ def _run_loop(sc: dict, tz, start: float, home: Path, pending: list) -> dict:
         populate_state(home, [e], tz)
     for n in range(sc["days"] * 96):
         now_ts = start + n * STEP_S
+        env = _subprocess_env(home, now_ts, tz)
         while pending and pending[0][0] <= now_ts:
             _at, e = pending.pop(0)
             populate_state(home, [e], tz)
-        rec = step(_subprocess_env(home, now_ts, tz), home, sc, n, now_ts)
+        scripted: list[dict] = []
+        while pending_silence and pending_silence[0][0] <= now_ts:
+            _at, s = pending_silence.pop(0)
+            scripted.append(_program_silence(env, s, now_ts, tz))
+        rec = step(env, home, sc, n, now_ts)
+        wins = [w for w in scripted if w]
+        if wins:
+            rec["silence_set"] = wins
+        if len(wins) != len(scripted):
+            rec["apply"] = (rec["apply"] + "；场景声明的静默没有生效")
+        if rec["held"] == "silenced":
+            rec["silenced"] = True
         if rec.get("diary_date"):
             _diary_state(home, rec["diary_date"], state)
         state["steps"].append(rec)
@@ -786,6 +1064,11 @@ def main(argv=None) -> int:
     pending: list[tuple[float, dict]] = [
         (_when(e["at"], 0.0, tz), e) for e in sorted(
             sc["events"], key=lambda e: _when(e["at"], 0.0, tz))]
+    # The same drip for the silence: a pause typed later must not hold back an
+    # earlier tick, and one typed before the replay starts is applied at step 0.
+    pending_silence: list[tuple[float, dict]] = [
+        (_when(s["at"], 0.0, tz), s) for s in sorted(
+            sc.get("silence") or [], key=lambda s: _when(s["at"], 0.0, tz))]
     home = make_home({**sc, "events": []})
     make_fake_hermes(home)
     try:
@@ -795,7 +1078,7 @@ def main(argv=None) -> int:
                    "--timezone", str(sc["tz"]))
         wm_spec = sc.get("watermark") or f"{start - 300:.0f}"
         run_script(env, FOLLOWUPS, "watermark", "--set", str(wm_spec))
-        state = _run_loop(sc, tz, start, home, pending)
+        state = _run_loop(sc, tz, start, home, pending, pending_silence)
         text = report(state)
     finally:
         if not args.keep:

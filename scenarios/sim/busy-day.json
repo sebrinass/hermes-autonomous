@@ -3,7 +3,7 @@
   "start": "2026-06-01T08:00:00+08:00",
   "tz": "Asia/Shanghai",
   "days": 1,
-  "owner_ids": ["uid:1000", "o9example00-abcdef@im.wechat"],
+  "owner_ids": ["uid:1000", "o9example00-abcdef@im.wechat", "qq_uin_0000"],
   "dm_target": "local:test",
   "shadow": false,
   "events": [

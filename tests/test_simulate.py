@@ -27,7 +27,11 @@ import simulate  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 SIMULATE = SCRIPTS / "simulate.py"
-BUSY_DAY = Path(__file__).resolve().parent.parent / "scenarios" / "sim" / "busy-day.json"
+SCEN_DIR = Path(__file__).resolve().parent.parent / "scenarios" / "sim"
+BUSY_DAY = SCEN_DIR / "busy-day.json"
+QUIET_WEEK = SCEN_DIR / "quiet-week.json"
+NIGHT_MORNING = SCEN_DIR / "night-and-morning.json"
+MULTI_CHANNEL = SCEN_DIR / "multi-channel.json"
 
 # Deliberately synthetic identities: the replay must never see a real one.
 FOLLOWER = "uid:1000"
@@ -96,6 +100,67 @@ class LoadScenarioTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p = write_scenario(Path(td), base_scenario())
             self.assertEqual(simulate.load_scenario(p)["days"], 1)
+
+    def _refused(self, sc: dict) -> str:
+        with tempfile.TemporaryDirectory() as td:
+            p = write_scenario(Path(td), sc)
+            with self.assertRaises(simulate.ScenarioError) as ctx:
+                simulate.load_scenario(p)
+        return str(ctx.exception)
+
+    def test_a_rule_without_a_match_is_refused(self):
+        sc = base_scenario(followups_rules=[{"why": "care", "kind": "health"}])
+        self.assertIn("match", self._refused(sc))
+
+    def test_a_blank_match_is_refused(self):
+        sc = base_scenario(followups_rules=[{"match": "   ", "why": "care"}])
+        self.assertIn("followups_rules[0]", self._refused(sc))
+
+    def test_a_rule_never_books_and_so_is_named(self):
+        """The reason for the check: a matchless rule passes every assertion."""
+        sc = base_scenario(followups_rules=[{"match": "", "why": "care"}])
+        self.assertIn("book nothing", self._refused(sc))
+
+    def test_an_unknown_expect_key_is_refused(self):
+        sc = base_scenario(expect={"max_sends": 1, "min_diary": 0})
+        self.assertIn("min_diary", self._refused(sc))
+
+    def test_a_negative_expect_value_is_refused(self):
+        sc = base_scenario(expect={"max_sends": -1})
+        self.assertIn("non-negative", self._refused(sc))
+
+    def test_an_expect_that_is_not_an_object_is_refused(self):
+        sc = base_scenario(expect="quiet")
+        self.assertIn("expect", self._refused(sc))
+
+    def test_a_silence_without_a_time_is_refused(self):
+        sc = base_scenario(silence=[{"for": "2d", "source": "owner"}])
+        self.assertIn("silence[0]", self._refused(sc))
+
+    def test_a_scripted_silence_loads(self):
+        sc = base_scenario(silence=[{"at": "2026-06-01T09:00:00+08:00",
+                                      "for": "2d", "source": "owner",
+                                      "reason": "出差"}])
+        with tempfile.TemporaryDirectory() as td:
+            sc = simulate.load_scenario(write_scenario(Path(td), sc))
+        self.assertEqual(len(sc["silence"]), 1)
+
+    def test_an_event_from_a_stranger_is_refused(self):
+        """The board never reads an identity outside owner_ids, so the replay would
+        report silence where the scenario meant a message to land."""
+        sc = base_scenario(events=[{"at": "2026-06-01T09:10:00+08:00", "source": "qqbot",
+                                     "user_id": "qq_uin_0000", "text": "帮我记一下"}])
+        self.assertIn("qq_uin_0000", self._refused(sc))
+
+    def test_a_group_message_must_expect_nothing(self):
+        sc = base_scenario(events=[{"at": "2026-06-01T09:10:00+08:00", "source": "weixin",
+                                     "user_id": OWNER, "chat_type": "group",
+                                     "text": "群里的事"}])
+        self.assertIn("group", self._refused(sc))
+
+    def test_an_event_without_a_time_is_refused(self):
+        sc = base_scenario(events=[{"source": "weixin", "user_id": OWNER, "text": "嗨"}])
+        self.assertIn("events[0]", self._refused(sc))
 
 
 class MakeHomeTest(unittest.TestCase):
@@ -256,6 +321,19 @@ def _send(at: float, ids=(1,), lines=1, shadow=False) -> dict:
             "lines": lines, "shadow": shadow, "ok": True}
 
 
+NOW = "2026-06-01T12:00:00+08:00"
+NOW_TS = datetime.fromisoformat(NOW).timestamp()
+
+
+def _seen_ok(scenario: dict | None = None) -> list[dict]:
+    """A step's `seen` for a scenario whose events the digest really read: the
+    channel rule takes its truth from the scenario, so a synthetic step has to say
+    where each event went."""
+    sc = scenario or base_scenario()
+    return [{"src": f"{e['source']}/dm", "text": e["text"]} for e in sc["events"]
+            if e.get("expect_seen", True) is not False]
+
+
 class AssertAllTest(unittest.TestCase):
     def test_night_delivery_is_a_violation(self):
         at = datetime.fromisoformat("2026-06-01T23:30:00+08:00").timestamp()
@@ -271,7 +349,7 @@ class AssertAllTest(unittest.TestCase):
 
     def test_clean_day_passes(self):
         at = datetime.fromisoformat("2026-06-01T12:00:00+08:00").timestamp()
-        st = state(steps=[{"wake": "quiet", "sends": []},
+        st = state(steps=[{"wake": "quiet", "sends": [], "seen": _seen_ok()},
                          {"wake": "review", "sends": [_send(at)]}])
         self.assertEqual(simulate.assert_all(st), [])
 
@@ -290,6 +368,157 @@ class AssertAllTest(unittest.TestCase):
         at = datetime.fromisoformat("2026-06-01T12:00:00+08:00").timestamp()
         diary = {"2026-06-01": ["a", "ab", "abc", "abcd", "abcde", "abcdef", "abcdefg"]}
         st = state(steps=[{"wake": "review", "sends": [_send(at)]}], diary=diary)
+        self.assertTrue(simulate.assert_all(st))
+
+
+def _window(at: str, until: str, source: str = "owner") -> dict:
+    """One scripted silence window, in the shape the runner records on a step."""
+    return {"at": datetime.fromisoformat(at).timestamp(),
+            "until": datetime.fromisoformat(until).timestamp(),
+            "source": source, "reason": ""}
+
+
+class SilenceAssertionTest(unittest.TestCase):
+    """A silence window must hold every delivery, from whichever source it came."""
+
+    NOON = "2026-06-01T12:00:00+08:00"
+    START, END = "2026-06-01T09:00:00+08:00", "2026-06-02T09:00:00+08:00"
+
+    def test_send_inside_a_silence_window_is_a_violation(self):
+        st = state(steps=[{"wake": "review", "sends": [_send(NOW_TS)],
+                           "silence_set": [_window(self.START, self.END)]}])
+        hits = [v for v in simulate.assert_all(st) if "静默" in v]
+        self.assertTrue(hits, simulate.assert_all(st))
+        # The rule names itself in the report, not just in the violation text.
+        self.assertIn("静默窗口", dict(simulate.assertion_groups(st)))
+
+    def test_send_after_the_window_is_clean(self):
+        at = datetime.fromisoformat("2026-06-02T10:00:00+08:00").timestamp()
+        st = state(steps=[{"wake": "review", "sends": [_send(at)],
+                           "silence_set": [_window(self.START, self.END)],
+                           "seen": _seen_ok()}])
+        self.assertEqual(simulate.assert_all(st), [])
+
+    def test_digest_said_silenced_but_a_send_went_out(self):
+        """The owner-source window may never have been recorded, but the gate
+        said so on the step that delivered anyway."""
+        st = state(steps=[{"wake": "review", "sends": [_send(NOW_TS)],
+                           "silenced": True, "silence_set": []}])
+        self.assertTrue([v for v in simulate.assert_all(st) if "静默" in v])
+
+    def test_owner_silence_cannot_be_answered_by_a_model_source(self):
+        st = state(steps=[{"wake": "review", "sends": [_send(NOW_TS)],
+                           "silence_set": [_window(self.START, self.END, "owner")]}])
+        self.assertTrue(simulate.assert_all(st))
+
+
+def _contract_steps(contract: str, why: str, n: int, fid: int = 7) -> list[dict]:
+    """n delivered DMs for one item that the digests knew as this contract."""
+    return [{"wake": "review", "sends": [_send(NOW_TS + i * 95 * 60, ids=(fid,))],
+             "items": {str(fid): {"why": why, "contract": contract}}}
+            for i in range(n)]
+
+
+class ContractAssertionTest(unittest.TestCase):
+    """notice once, reminder twice, care twice; open promises nothing at all."""
+
+    def _sends(self, recs):
+        return [s for r in recs for s in r["sends"] if s.get("ok")]
+
+    def test_notice_sent_twice_is_a_violation(self):
+        recs = _contract_steps("notice", "utility", 2)
+        self.assertTrue(simulate._contract_violations(state(steps=recs),
+                                                      self._sends(recs)))
+
+    def test_notice_sent_once_is_fine(self):
+        recs = _contract_steps("notice", "utility", 1)
+        self.assertEqual(simulate._contract_violations(state(steps=recs),
+                                                      self._sends(recs)), [])
+
+    def test_reminder_sent_thrice_is_a_violation(self):
+        recs = _contract_steps("reminder", "utility", 3)
+        self.assertTrue(simulate._contract_violations(state(steps=recs),
+                                                      self._sends(recs)))
+
+    def test_care_caps_at_two_even_when_open(self):
+        recs = _contract_steps("open", "care", 3)
+        self.assertTrue(simulate._contract_violations(state(steps=recs),
+                                                      self._sends(recs)))
+
+    def test_open_with_a_non_care_why_never_caps(self):
+        recs = _contract_steps("open", "utility", 5)
+        self.assertEqual(simulate._contract_violations(state(steps=recs),
+                                                       self._sends(recs)), [])
+
+    def test_contract_is_reported_through_assert_all(self):
+        recs = _contract_steps("notice", "utility", 2)
+        self.assertIn("到期契约", dict(simulate.assertion_groups(state(steps=recs))))
+
+
+def _seen(rec_text_srcs: list[tuple[str, str]]) -> dict:
+    return {"wake": "review", "sends": [],
+            "seen": [{"src": s, "text": t} for s, t in rec_text_srcs]}
+
+
+class ChannelAssertionTest(unittest.TestCase):
+    """Every owner message reaches the digest exactly once — and nothing else."""
+
+    def test_a_channel_the_digest_never_saw_is_a_violation(self):
+        st = state(steps=[_seen([("qqbot/dm", "周会改到周四下午三点了")])])
+        hits = [v for v in simulate.assert_all(st) if "没进 digest" in v]
+        self.assertTrue(hits, simulate.assert_all(st))
+
+    def test_every_event_seen_is_clean(self):
+        sc = base_scenario()
+        seen = [{"src": "weixin/dm", "text": sc["events"][0]["text"]}]
+        st = state(scenario=sc, steps=[{"wake": "review", "sends": [], "seen": seen}])
+        self.assertEqual(simulate.assert_all(st), [])
+
+    def test_the_same_message_read_twice_is_a_violation(self):
+        sc = base_scenario()
+        t = sc["events"][0]["text"]
+        rec = _seen([("weixin/dm", t), ("weixin/dm", t)])
+        st = state(scenario=sc, steps=[rec])
+        self.assertTrue([v for v in simulate.assert_all(st) if "2 次" in v])
+
+    def test_a_message_marked_expect_seen_false_must_not_arrive(self):
+        sc = base_scenario(events=[{"at": "2026-06-01T09:10:00+08:00",
+                                    "source": "weixin", "user_id": OWNER,
+                                    "chat_type": "group", "expect_seen": False,
+                                    "text": "群里聊的另一件事"}])
+        rec = _seen([("weixin/group", "群里聊的另一件事")])
+        st = state(scenario=sc, steps=[rec])
+        self.assertTrue([v for v in simulate.assert_all(st) if "不该进 digest" in v])
+
+    def test_channel_coverage_is_reported_as_a_rule(self):
+        self.assertIn("渠道覆盖", dict(simulate.assertion_groups(state())))
+
+
+class ExpectAssertionTest(unittest.TestCase):
+    """The scenario's own bar for the week it exists to prove."""
+
+    def test_too_many_sends_breaks_max_sends(self):
+        sc = base_scenario(expect={"max_sends": 1})
+        at = datetime.fromisoformat(NOW).timestamp()
+        st = state(scenario=sc,
+                    steps=[{"wake": "review", "sends": [_send(at), _send(at + 95 * 60)]}])
+        self.assertTrue([v for v in simulate.assert_all(st) if "真发" in v])
+
+    def test_min_holds_is_satisfied_by_held_wakes(self):
+        sc = base_scenario(expect={"min_holds": 2})
+        st = state(scenario=sc, steps=[{"wake": "held night", "sends": [],
+                                             "seen": _seen_ok(sc)},
+                                           {"wake": "held night", "sends": []}])
+        self.assertEqual(simulate.assert_all(st), [])
+
+    def test_missing_holds_break_min_holds(self):
+        sc = base_scenario(expect={"min_holds": 2})
+        st = state(scenario=sc, steps=[{"wake": "quiet", "sends": []}])
+        self.assertTrue(simulate.assert_all(st))
+
+    def test_max_followups_counts_added_items(self):
+        sc = base_scenario(expect={"max_followups": 1})
+        st = state(scenario=sc, steps=[{"wake": "capture", "added": 2, "sends": []}])
         self.assertTrue(simulate.assert_all(st))
 
 
@@ -313,8 +542,8 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("真发", text)
         self.assertIn("日记", text)
         self.assertIn("全部通过", text)
-        # Two real sends is what this day has to show: the throat line and the
-        # rescheduled interview, the second one waiting out the night window.
+        # One real send is what this day shows: the rescheduled interview. The throat
+        # item comes due in the night window, so it waits past the one-day replay.
         self.assertGreaterEqual(text.count("## "), 2)
 
     def test_keep_leaves_the_home_behind(self):
@@ -332,6 +561,49 @@ class EndToEndTest(unittest.TestCase):
         p, _ = self._run()
         homes = [l for l in p.stderr.splitlines() if l.startswith("home:")]
         self.assertEqual(homes, [], "without --keep the temporary home must be gone")
+
+
+class ScenarioReplayTest(unittest.TestCase):
+    """The three added scenarios, each replayed end to end through a subprocess."""
+
+    def _run(self, scenario: Path, timeout: int = 1800):
+        out = Path(tempfile.mkdtemp(prefix="ha-report-"))
+        self.addCleanup(shutil.rmtree, out, True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AUTONOMY_")}
+        env["AUTONOMY_TZ"] = "Asia/Shanghai"
+        p = subprocess.run([sys.executable, str(SIMULATE), "--scenario", str(scenario),
+                           "--out", str(out / "report.md")],
+                          capture_output=True, text=True, env=env, timeout=timeout)
+        return p, out
+
+    def _report(self, scenario: Path, timeout: int = 1800) -> str:
+        p, out = self._run(scenario, timeout)
+        self.assertEqual(p.returncode, 0, p.stdout[-4000:] + p.stderr)
+        text = (out / "report.md").read_text(encoding="utf-8")
+        self.assertIn("全部通过", text)
+        return text
+
+    def test_quiet_week_speaks_at_most_once(self):
+        text = self._report(QUIET_WEEK)
+        self.assertIn("真发总数：**1**", text)
+        # The whole week is one silence window that swallowed a due revisit.
+        self.assertIn("静默窗口：1 个", text)
+        # ...and it is not a scripted window nobody applied: the held steps name it.
+        self.assertIn("`silenced`", text)
+        self.assertNotIn("静默没有生效", text)
+
+    def test_night_and_morning_waits_for_the_morning(self):
+        text = self._report(NIGHT_MORNING)
+        self.assertIn("真发总数：**1**", text)
+        self.assertIn("新增跟进项：2", text)
+        self.assertNotIn("夜间投递", text)
+        # Both items come due in the night and only go out after 08:00.
+        self.assertIn("`night`", text)
+
+    def test_multi_channel_merges_into_one_followup(self):
+        text = self._report(MULTI_CHANNEL)
+        self.assertIn("真发总数：**1**", text)
+        self.assertIn("新增跟进项：1", text)
 
 
 class PopulateStateTest(unittest.TestCase):
