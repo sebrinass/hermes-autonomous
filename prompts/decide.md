@@ -43,6 +43,7 @@ Giving advice ≠ caring; a care item defaults to a greeting + one specific deta
 | night | 23:00–08:00 | may decide, message not sent |
 | cooldown | <90 minutes since the last send | message not sent |
 | due | `revisit_at <= now` and `sent_at < revisit_at` | only then counts as due |
+| promise | `contract='notice'` after 1 recorded send; `contract='reminder'` or `why='care'` after 2 | the item stops being due (not merely held) and `send` refuses it as `not_due` |
 | no change | no new information compared to the last discussion | silent only |
 | cap | ≤3 items, ≤6 lines | message refused, not sent (never truncated) |
 

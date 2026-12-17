@@ -636,12 +636,36 @@ def cmd_remind(args) -> int:
     A reminder job has to register itself without learning five flags, and the
     difference the owner cares about is "ask me once more" versus "just tell me":
     that is `--contract`. Everything else keeps add's defaults (why=care, +2h).
+
+    `--told` means the job has already spoken: the cron reply, or the line the
+    script printed, went out before this call. Only then is the first send
+    recorded — a `notice` would otherwise still be due after being told once, and
+    a `reminder` would get its two questions on top of the original message. It is
+    opt-in because the other mistake is worse: counting a message nobody sent
+    would spend a promise the owner never got to hear.
     """
-    return cmd_add(argparse.Namespace(
+    rc = cmd_add(argparse.Namespace(
         key=args.key, kind=args.kind or "reminder",
         why=args.why or "care", subject=args.subject,
         quote=args.quote or "", hint=args.hint or "",
         revisit_at=args.at or "+2h", contract=args.contract or "reminder"))
+    if rc != 0 or not args.told:
+        return rc
+    conn = connect()
+    now = _now()
+    # CASE / COALESCE, not an assignment: re-registering the same key must not
+    # reset how many times it has already been spoken, and a second call with
+    # --told must not count the same message twice.
+    conn.execute(
+        "UPDATE followups SET "
+        "sends=CASE WHEN sends=0 THEN 1 ELSE sends END, "
+        "sent_at=COALESCE(sent_at, ?), "
+        "sent_text=CASE WHEN sent_text='' THEN ? ELSE sent_text END, "
+        "checks=checks+1 "
+        "WHERE key=?",
+        (now, (args.text or args.subject)[:MAX_SENT_TEXT], args.key),
+    )
+    return 0
 
 
 def cmd_list(args) -> int:
@@ -1840,6 +1864,11 @@ def main() -> int:
     rm.add_argument("--kind", default="", help="free-form label (default: the contract)")
     rm.add_argument("--quote", default="")
     rm.add_argument("--hint", default="")
+    rm.add_argument("--told", action="store_true",
+                    help="the job already said this itself: record that first send, so "
+                         "the promise counts it (a notice is then never due again)")
+    rm.add_argument("--text", default="",
+                    help="what was said (with --told; default: the subject)")
     rm.set_defaults(fn=cmd_remind)
 
     l = sub.add_parser("list")
