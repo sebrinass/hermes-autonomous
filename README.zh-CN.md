@@ -175,6 +175,41 @@ python3 $PLUGIN/scripts/followups.py doctor --fix
   `doctor` 在影子开启时会报 `settings.shadow` 为 **WARN**（这是你自己选的状态，所以 `ok` 仍是 true，
   `doctor --fix` 也不会替你关掉——只有 `setup --no-shadow` 能关）。
 
+## 提醒与回音
+
+插件也能做你要的那件事：「过一会儿问一句弄完没，最多问一次」。跟进项上带一个 `contract`（承诺）：
+它规定这件事**最多能被说几次**。承诺由代码来守（`DUE_SQL`，也就是到期判定）——
+提示词对它没有约束力。
+
+| `contract` | 承诺 | 适用 |
+|---|---|---|
+| `open`（默认，空值） | 没有承诺：照旧由回访时间决定 | 会自然结束的事，或者你拿不准的 |
+| `notice` | 说一次，永不再提 | 兑换码、价格、「明天会下雨」、票什么时候开售 |
+| `reminder` | 说一次，再问一次 | 锻炼、交材料、去医院、答应过的事 |
+
+`kind`（`health`、`paperwork`、`trip`、随便写）只是分类标签，**不参与任何判定**；`contract` 才是承诺。
+两者独立，所以以后新增一个标签永远不需要新规则。
+
+在哪知道这件事就在哪登记——提醒 job，或者你自己的命令行：
+
+```bash
+python3 $PLUGIN/scripts/followups.py remind --key exercise-0618 --subject "morning run" \
+  --at +2h --contract reminder
+```
+
+`--key` 是稳定标识（带日期）；重复用同一个 key 是**更新**同一条，不会新增一行。
+`--contract notice` 就是「只告知、不追问」那种。
+
+**提醒 job 怎么接** —— 两种写法，最后都落在同一条 `remind` 上：
+
+1. **普通 job**（模型介入）：在 prompt 末尾加一行调 `remind`，模型照做，跟进板记下这条承诺。
+2. **`no_agent` job**（纯脚本，不花 token）：脚本先 `echo` 出提醒原文，再调 `remind`。
+
+关于封顶有两点要说。它长在 `DUE_SQL`（到期判定）里，不是长在提示词里：到封顶的项**直接不再到期**——
+不是被 hold，`send` 会把它拒成 `not_due`。它只数跟进板记下的发送，也就是 `followups.py send`
+真正发出去的那些；job 自己发出的那条（cron 回复、脚本打印的原文）不占这个额度，所以这样登记的项
+仍留着全部额度。这也是复盘提示词里那句「跟上次发的比没有新信息就不重发」存在的原因。
+
 ## 它碰了什么（披露）
 
 - **读**：Hermes 的会话库 `~/.hermes/state.db`，只读，且只读属于你 user id（一个或多个）的会话：私聊里的用户与助手消息；群聊、话题（thread）、论坛话题（forum）与频道（channel）会话（含其他成员的消息）仅在打开 `include_groups` 后读取。

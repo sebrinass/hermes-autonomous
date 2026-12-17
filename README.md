@@ -227,6 +227,46 @@ say, with zero pings landing on you.
   out for real; and `doctor` reports `settings.shadow` as a **WARN** while it is on (it is a state you
   chose, so `ok` stays true, and `doctor --fix` will not switch it off — only `setup --no-shadow` does).
 
+## Reminders (say it once, or ask once)
+
+The plugin can also do the thing you asked for: *"go ahead and ask whether it is done — at most once"*.
+A follow-up carries a `contract`, the promise about how many times it may be spoken. The promise is
+kept by code (`DUE_SQL`, the due predicate), not by a prompt, because a prompt has no force over the
+model.
+
+| `contract` | promise | use it for |
+|---|---|---|
+| `open` (default, empty) | none: the revisit decides, exactly as before | anything that ends on its own, or that you are unsure about |
+| `notice` | told once, never spoken of again | a code, a price, "it will rain tomorrow", when tickets go on sale |
+| `reminder` | said once, then asked once | exercise, a form to hand in, a clinic visit, something they promised |
+
+`kind` (`health`, `paperwork`, `trip`, anything you like) is only a label — nothing is judged by it.
+`contract` is the promise, and the two stay apart, so a new label never needs a new rule.
+
+Register it wherever the thing is known — the reminder job, or your own shell:
+
+```bash
+python3 $PLUGIN/scripts/followups.py remind --key exercise-0618 --subject "morning run" \
+  --at +2h --contract reminder
+```
+
+`--key` is a stable identifier (put a date in it); reusing it **updates** the same item instead of
+adding another. `--contract notice` gives the "just tell me" shape.
+
+**How a cron job hooks up** — both shapes end in the same `remind` call:
+
+1. **A normal job** (an agent runs): the last line of the job's prompt calls `remind`, so the agent
+   tells you and the board records the promise.
+2. **A `no_agent` job** (a script only, no tokens spent): the script prints the reminder line itself and
+   then calls `remind`.
+
+Two things to know about the cap. It lives in `DUE_SQL`, not in a prompt: a capped item simply
+stops being due — it is not merely held back, and `send` refuses it as `not_due`. And it counts only the
+sends the board has recorded, that is messages `followups.py send` actually delivered; a line your job
+delivers on its own (the cron reply, the script's printed line) does not spend from that budget, so an
+item registered that way still has its full allowance left. That is why the review prompt also says
+"nothing new compared to the last message, no resend".
+
 ## What it touches (disclosure)
 
 - **Reads** the Hermes session database `~/.hermes/state.db` — read-only, only sessions owned by your

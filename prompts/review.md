@@ -57,6 +57,16 @@ Four origins, equal weight:
 
 `care` does not need to be "useful". A "is your throat better?" is worth sending even with zero action value.
 
+A follow-up can also carry a **`contract`**: how many times it may be spoken. You choose it when you
+register the item, and the code keeps it afterwards — nothing later in the board can take a promise back.
+
+- `notice` — telling, not asking: a redemption code, a price, "it will rain tomorrow", when tickets go on sale. Say it once and let it go.
+- `reminder` — you need an answer back: exercise, a form to hand in, a clinic visit, something they promised to do. Say it, then come back once to ask.
+- leave it empty (`open`, the default) when you are unsure, or when the matter ends on its own.
+
+When in doubt, leave it empty: a mislabelled promise cannot be undone, and an `open` item simply goes
+back to your own judgment at the next revisit.
+
 ## 2. Update follow-ups
 
 Scan `messages`:
@@ -65,6 +75,7 @@ Scan `messages`:
 - Things completely over, where bringing them up again would be nagging → put in `close`
 - `revisit_at` must be specific: health "next day 09:00–11:00", trips "19:00 the day before departure", assets "+24h"
 - Writing the same `key` again is an update (why/subject/quote/hint/revisit_at); it does not clear the send record or outcome
+- Give the entry a `"contract"` when there is a promise to keep: `"contract": "reminder"` when you will come back to ask, `"contract": "notice"` when it is only a telling (§1). Omitting it leaves the item `open`. The code enforces whatever you wrote, so an unsure promise costs you nothing.
 
 Handle at most 5 per run; fewer is better than noise.
 
@@ -80,6 +91,7 @@ For each item with `due=true` and `held=false`:
      Example: yesterday you reminded "rain tomorrow"; today the rain has already happened. Them not replying is normal, not a sign they missed it.
    - `sends >= 1` and nothing substantively new compared to `sent_text` → **do not send**; you may only go `silent` with `snooze` to push the revisit to the next meaningful time, or close it.
    - `why=care` and `sends >= 2` → **never send again, close it** (ask once the first day, once more the second day, and that's it).
+    - The same cap for a `contract`, but in code rather than in this prompt: `notice` stops being due at `sends >= 1`, `reminder` at `sends >= 2` (an `open` contract has no cap at all). So when one of those items shows up with `due=false`, its promise is spent — `send` will refuse it as `not_due`. Do not retry it, do not reword it and resend it, and do not deliver it by any other route; close it and move on.
 
    "No reply" by itself is not a reason to resend. To send again, the new message must carry information not in `sent_text`.
 
@@ -164,7 +176,13 @@ python3 "$PLUGIN/scripts/followups.py" apply <<'JSON'
 {
   "new_followups": [
     {"key": "throat-2026-10-30", "kind": "health", "why": "care",
-     "subject": "sore throat", "quote": "my throat is killing me", "revisit_at": "+18h", "hint": "ask if it's better"}
+     "subject": "sore throat", "quote": "my throat is killing me", "revisit_at": "+18h", "hint": "ask if it's better"},
+    {"key": "run-2026-10-30", "kind": "health", "why": "care",
+     "subject": "morning run at 7", "quote": "gotta run tomorrow", "revisit_at": "+3h",
+     "hint": "ask whether it actually happened", "contract": "reminder"},
+    {"key": "rain-2026-10-30", "kind": "weather", "why": "utility",
+     "subject": "rain tomorrow", "quote": "is it going to rain?", "revisit_at": "+18h",
+     "hint": "just tell him, never ask about it twice", "contract": "notice"}
   ],
   "outcomes": [{"id": 3, "value": "accepted", "close": true}],
   "close": [{"id": 4, "note": "already over"}],
@@ -181,6 +199,7 @@ JSON
 
 - Each `new_followups` entry must have `key`, `why`, `kind`, `subject`, `revisit_at`; `quote` and `hint` are optional.
   `why` is one of `care|utility|risk|curiosity`. `revisit_at` and `snooze` must be in the future (`+12h`, `+2d`, or an ISO time ahead of now).
+  `contract` is optional (`open` when it is absent): `notice` = told once and never spoken of again, `reminder` = said once and asked once. Whatever you write here is then enforced in code, so an item you are unsure about stays `open`.
 - `act_report` / `ask` only for ids that `send` actually delivered; otherwise the decision is `silent`.
 - `watermark` only moves forward: pass `next_watermark` from this run's digest.
 - `sent` is `null`: `send` already recorded the DM. (`sent` exists only for the exit-4 case above and for older runs; a receipt whose `msg_id` is already recorded on that item is accepted and not counted again.)

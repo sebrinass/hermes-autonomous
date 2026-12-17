@@ -23,6 +23,7 @@
 | 夜间 | 本地 23:00–08:00 | 可以判断，但 `message` 必须为 null |
 | 冷却 | 距上次发送 <90 分钟 | 同上 |
 | 到期 | `revisit_at <= now` 且 `sent_at < revisit_at` | 才算 due |
+| 承诺封顶 | `contract=notice` 记过 1 次发送；`contract=reminder` 或 `why=care` 记过 2 次 | 不再 due（不是被 hold），`send` 把它拒成 `not_due` |
 | 无变化 | 与上次讨论相比没有新信息 | 该条只能 silent |
 | 上限 | 一条消息 ≤3 项、≤6 行 | 超出时 `followups.py send` 拒绝发送（不截断） |
 
