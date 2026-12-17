@@ -466,9 +466,17 @@ SEND_COOLDOWN_S = 90 * 60
 SEND_MAX_IDS = 3
 SEND_MAX_LINES = 6
 SEND_TIMEOUT_S = 120
-# Due = the revisit time has come and nothing was sent since it was set.
-DUE_SQL = ("status='active' AND COALESCE(revisit_at,0)<=? "
-           "AND (sent_at IS NULL OR sent_at < revisit_at)")
+# The cap is code, not a promise in a prompt: prompts/review.md asks the model to
+# close a reminder after the one follow-up question, but a prompt cannot be
+# enforced, so the same rule lives here too. kind='reminder' asks once and
+# why='care' asks twice at most, both counted by `sends` — rows that reached the
+# cap are not due any more, whatever revisit_at says. Everything else keeps the
+# old behaviour: `sends` never decides for them, so health/trip/asset/notice and
+# the risk/curiosity whys are untouched. The cap is a predicate and not Python
+# post-filtering because send_gate and the `due` command read this one string.
+DUE_SQL = ("status='active' AND COALESCE(revisit_at,0)<=:ts "
+           "AND (sent_at IS NULL OR sent_at < revisit_at) "
+           "AND NOT ((kind='reminder' OR why='care') AND sends>=2)")
 
 
 def _get_kv(conn, k: str, default: float = 0.0) -> float:
@@ -486,6 +494,10 @@ def send_gate(conn, now: float | None = None) -> dict:
     held:     {id: "muted"|"night"|"silenced"|"cooling"} for due items that may not be sent
     sendable: due ids nothing holds back, ascending
     hold:     why nothing is sendable although something is due, else None
+
+    A reminder or care row that has already been sent twice is not due at all, so
+    it is held nowhere and never sendable: the cap sits in DUE_SQL, upstream of
+    every gate here.
     """
     now = _now() if now is None else now
     night = _is_night(now)
@@ -494,7 +506,8 @@ def send_gate(conn, now: float | None = None) -> dict:
     muted = muted_whys(conn, now)
     held: dict[int, str] = {}
     sendable: list[int] = []
-    for r in conn.execute(f"SELECT id, why FROM followups WHERE {DUE_SQL} ORDER BY id", (now,)):
+    for r in conn.execute(f"SELECT id, why FROM followups WHERE {DUE_SQL} ORDER BY id",
+                          {"ts": now}):
         reason = ("night" if night else "silenced" if silenced
                   else "muted" if r["why"] in muted
                   else "cooling" if cooling else None)
@@ -606,9 +619,12 @@ def cmd_list(args) -> int:
 def cmd_due(args) -> int:
     conn = connect()
     ts = _parse(args.at) if args.at else _now()
+    # DUE_SQL, not a second copy of it: the gate and this command must agree on
+    # what is due, so the cap on reminder / care applies here too and the two
+    # cannot drift apart. Named placeholder because DUE_SQL names its own ?.
     rows = conn.execute(
-        "SELECT * FROM followups WHERE status='active' AND COALESCE(revisit_at,0)<=? "
-        "ORDER BY revisit_at", (ts,)
+        f"SELECT * FROM followups WHERE {DUE_SQL} ORDER BY revisit_at",
+        {"ts": ts},
     ).fetchall()
     print(json.dumps([dict(r) | {"revisit_at": _iso(r["revisit_at"])} for r in rows], ensure_ascii=False))
     return 0
