@@ -1,0 +1,24 @@
+{
+  "name": "busy day: dense messages, several due items, two followups merged into one DM",
+  "start": "2026-06-01T08:00:00+08:00",
+  "tz": "Asia/Shanghai",
+  "days": 1,
+  "owner_ids": ["uid:1000", "o9example00-abcdef@im.wechat"],
+  "dm_target": "local:test",
+  "shadow": false,
+  "events": [
+    {"at": "2026-06-01T09:10:00+08:00", "source": "weixin", "user_id": "o9example00-abcdef@im.wechat", "text": "今天嗓子有点疼，明天的面试怕是要黄"},
+    {"at": "2026-06-01T09:40:00+08:00", "source": "weixin", "user_id": "o9example00-abcdef@im.wechat", "text": "好的，先多喝水", "role": "assistant"},
+    {"at": "2026-06-01T10:15:00+08:00", "source": "qqbot", "user_id": "qq_uin_0000", "text": "帮我记一下晚上八点那个电话"},
+    {"at": "2026-06-01T14:30:00+08:00", "source": "local", "user_id": "uid:1000", "text": "面试时间改到周四了"},
+    {"at": "2026-06-01T17:15:00+08:00", "source": "local", "user_id": "uid:1000", "text": "那周四周会挪到下午三点"}
+  ],
+  "followups_rules": [
+    {"match": "嗓子", "why": "care", "kind": "health", "subject": "嗓子疼", "revisit_in": "+13h"},
+    {"match": "改到周四", "why": "utility", "kind": "schedule", "subject": "面试时间", "revisit_in": "+2h"}
+  ],
+  "templates": {
+    "care": "嗓子好点了吗？明天的面试别硬撑。",
+    "utility": "面试时间的事帮你记着，周四之前我会再提一次。"
+  }
+}
