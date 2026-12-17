@@ -470,13 +470,16 @@ SEND_TIMEOUT_S = 120
 # close a reminder after the one follow-up question, but a prompt cannot be
 # enforced, so the same rule lives here too. kind='reminder' asks once and
 # why='care' asks twice at most, both counted by `sends` — rows that reached the
-# cap are not due any more, whatever revisit_at says. Everything else keeps the
-# old behaviour: `sends` never decides for them, so health/trip/asset/notice and
-# the risk/curiosity whys are untouched. The cap is a predicate and not Python
-# post-filtering because send_gate and the `due` command read this one string.
+# cap are not due any more, whatever revisit_at says. kind='notice' is told once
+# and never again: a code, a price, a rain forecast is worth saying, not worth
+# asking about, and `sends >= 1` is the whole rule. Everything else keeps the
+# old behaviour: `sends` never decides for health/trip/asset or the risk /
+# curiosity whys. The cap is a predicate and not Python post-filtering because
+# send_gate and the `due` command read this one string.
 DUE_SQL = ("status='active' AND COALESCE(revisit_at,0)<=:ts "
            "AND (sent_at IS NULL OR sent_at < revisit_at) "
-           "AND NOT ((kind='reminder' OR why='care') AND sends>=2)")
+           "AND NOT ((kind='reminder' OR why='care') AND sends>=2) "
+           "AND NOT (kind='notice' AND sends>=1)")
 
 
 def _get_kv(conn, k: str, default: float = 0.0) -> float:

@@ -115,24 +115,39 @@ class CareCap(ReminderDue):
         self.not_due(self.digest(), self.row("throat", "k", "care", 2))
 
 
-class NoticeNotCapped(ReminderDue):
-    """What the sent_at predicate does for notice, and what it cannot do.
+class NoticeToldOnce(ReminderDue):
+    """A notice is told once: a code, a price, a forecast is worth saying, not asking.
 
-    review.md tells the model to close a notice once the event is over, but the
-    code cannot see "the event is over": a notice that went out once comes due
-    again the next time revisit_at arrives, because sent_at sits earlier than the
-    revisit_at recorded with it. That is the pre-existing behaviour, and it is
-    why the cap is only applied to reminder and care."""
+    review.md already tells the model to close a notice when the event is over, but
+    the code cannot see "the event is over" — sent_at always sits earlier than the
+    revisit_at recorded with it, so before this rule a notice came due again on its
+    next revisit and could be re-sent. `sends >= 1` is the whole rule."""
 
-    def test_notice_sent_once_comes_due_again(self):
+    def test_notice_sent_once_is_not_due(self):
         fid = self.row("redeem-code", "notice", "utility", 1)
         d = self.digest()
-        self.assertIn(fid, self.due_ids(d))
-        self.assertIn(fid, self.sendable_ids(d))
+        self.assertNotIn(fid, self.due_ids(d))
+        self.assertNotIn(fid, self.sendable_ids(d))
 
-    def test_notice_never_capped_however_many_sends(self):
-        fid = self.row("redeem-code", "notice", "utility", 3)
+    def test_notice_never_sent_is_due(self):
+        fid = self.row("redeem-code", "notice", "utility", 0)
         self.assertIn(fid, self.due_ids(self.digest()))
+
+    def test_notice_send_is_refused_after_the_first(self):
+        fid = self.row("redeem-code", "notice", "utility", 1)
+        out = json.loads(self.fu("send", "--ids", str(fid),
+                               stdin="the code is still good until sunday\n",
+                               ok=False).stdout)
+        self.assertEqual((out["ok"], out.get("refused")), (False, "not_due"))
+
+    def test_notice_however_many_sends_is_never_due(self):
+        fid = self.row("redeem-code", "notice", "utility", 3)
+        self.assertNotIn(fid, self.due_ids(self.digest()))
+
+    def test_a_notice_why_other_than_utility_is_still_capped(self):
+        # The rule keys on kind, not on why: a care-flavoured notice is still a notice.
+        fid = self.row("parcel", "notice", "care", 1)
+        self.assertNotIn(fid, self.due_ids(self.digest()))
 
 
 class EverythingElseUnchanged(ReminderDue):
@@ -163,9 +178,9 @@ class DueAgreement(ReminderDue):
     what is due."""
 
     def test_due_command_and_gate_agree(self):
-        capped = self.row("exercise", "reminder", "care", 2)   # the cap
+        capped = self.row("exercise", "reminder", "care", 2)   # the reminder cap
         open_r = self.row("yoga", "reminder", "care", 1)       # still one question away
-        one_shot = self.row("redeem", "notice", "utility", 3)  # never capped
+        told = self.row("redeem", "notice", "utility", 3)      # told once, told for good
         c = self.db()
         # Sent after it last came up: the sent_at < revisit_at half excludes it,
         # and the two readers must agree on excluding it too.
@@ -184,9 +199,9 @@ class DueAgreement(ReminderDue):
         self.assertEqual(listed, via_gate)
 
         self.assertNotIn(capped, listed)
+        self.assertNotIn(told, listed)
         self.assertNotIn(sent, listed)
-        for fid in (open_r, one_shot):
-            self.assertIn(fid, listed)
+        self.assertIn(open_r, listed)
 
 
 if __name__ == "__main__":
