@@ -206,9 +206,15 @@ python3 $PLUGIN/scripts/followups.py remind --key exercise-0618 --subject "morni
 2. **`no_agent` job**（纯脚本，不花 token）：脚本先 `echo` 出提醒原文，再调 `remind`。
 
 关于封顶有两点要说。它长在 `DUE_SQL`（到期判定）里，不是长在提示词里：到封顶的项**直接不再到期**——
-不是被 hold，`send` 会把它拒成 `not_due`。它只数跟进板记下的发送，也就是 `followups.py send`
-真正发出去的那些；job 自己发出的那条（cron 回复、脚本打印的原文）不占这个额度，所以这样登记的项
-仍留着全部额度。这也是复盘提示词里那句「跟上次发的比没有新信息就不重发」存在的原因。
+不是被 hold，`send` 会把它拒成 `not_due`。它数的是跟进板记下的发送：`followups.py send` 真正发出去的那条，
+或者 job 自己发出、用 `--told` 登记时记下的那条。**job 自己打印或发送提醒时请加 `--told`**
+（cron 回复、脚本打印的原文都属于这种），承诺才算上这一条——`notice` 此后就永不再到期。
+不加 `--told`，板子会认为还什么都没说，这对「只登记意图」的 job 才是正确的理解。
+
+    python3 $PLUGIN/scripts/followups.py remind --key exercise-0618 --subject "morning run" \
+      --at +2h --contract reminder --told --text "该起来动一动了"
+
+复盘提示词里那句「跟上次发的比没有新信息就不重发」仍然保留，它是 job 用别的途径投递时的第二道防线。
 
 ## 它碰了什么（披露）
 

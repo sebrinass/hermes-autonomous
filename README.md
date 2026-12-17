@@ -261,11 +261,18 @@ adding another. `--contract notice` gives the "just tell me" shape.
    then calls `remind`.
 
 Two things to know about the cap. It lives in `DUE_SQL`, not in a prompt: a capped item simply
-stops being due — it is not merely held back, and `send` refuses it as `not_due`. And it counts only the
-sends the board has recorded, that is messages `followups.py send` actually delivered; a line your job
-delivers on its own (the cron reply, the script's printed line) does not spend from that budget, so an
-item registered that way still has its full allowance left. That is why the review prompt also says
-"nothing new compared to the last message, no resend".
+stops being due — it is not merely held back, and `send` refuses it as `not_due`. And it counts the
+sends the board has recorded: a message `followups.py send` delivered, or one the job itself delivered
+when it registered with `--told`. Pass `--told` from a job that prints or sends the reminder itself
+(the cron reply, the script's line), and the promise counts that message — a `notice` is then never due
+again. Without it, the board assumes nothing has been said yet, which is the right reading for a job
+that only records the intent.
+
+    python3 $PLUGIN/scripts/followups.py remind --key exercise-0618 --subject "morning run" \
+      --at +2h --contract reminder --told --text "time for your run"
+
+The review prompt still says "nothing new compared to the last message, no resend", which is the
+second line of defence for the case where the job delivered through some other route.
 
 ## What it touches (disclosure)
 
