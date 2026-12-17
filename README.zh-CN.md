@@ -152,6 +152,29 @@ python3 $PLUGIN/scripts/followups.py doctor --fix
   `followups.py setup --no-silence-tool` 只关掉工具；CLI 和 `/followups pause` 始终可用，
   已经生效的静默同样照旧生效。
 
+## 影子模式（Shadow）
+
+影子模式跑完整条链路——capture、复盘、每道门——但**不投递**：本该发出的消息 append 进发件箱，
+而不会发到你手机上。这是在真实的一周里观察「这个安装本来会说什么」的方式，你一条打扰都不会收到。
+
+- **开关**：`followups.py setup --shadow` 打开，`--no-shadow` 关闭。环境变量 `AUTONOMY_SHADOW=1` / `=0`
+  无论怎么存都覆盖它（测试容器不改配置就能把某个安装翻上去）。`followups.py shadow` 打印 `{"on": …}`。
+- **做了什么**：`send` 照旧在夜间、冷却期、被禁用的类别、超过 3 个 id 或超过 6 行时拒绝——和真发完全一样。
+  通过的消息写到 `<HERMES_HOME>/plugin-data/hermes-autonomous/outbox/YYYY-MM-DD.jsonl`，
+  每条本该发出的私聊一行 JSON，含 ids、正文、target 和 `"reason": "shadow"`。其余不变：跟进项不记账
+  （`sends` 保持 0），但 90 分钟冷却照跑。
+- **怎么看**：`followups.py log --timeline`（聊天里 `/followups log --timeline`）把发件箱和跟进表的
+  决策按时间从新到旧合并，`--days N` 放宽窗口（默认 7）：
+
+  ```
+  2026-12-17 14:05 [shadow] ids 12,15 · ☔ Tokyo tomorrow: 80% chance of rain
+  2026-12-17 13:40 [decided] #7 silent — no news on checkup results
+  ```
+
+- **两个注意点**：影子模式不记 `sends`，所以之后再关掉影子，这些项照样可以真发；
+  `doctor` 在影子开启时会报 `settings.shadow` 为 **WARN**（这是你自己选的状态，所以 `ok` 仍是 true，
+  `doctor --fix` 也不会替你关掉——只有 `setup --no-shadow` 能关）。
+
 ## 它碰了什么（披露）
 
 - **读**：Hermes 的会话库 `~/.hermes/state.db`，只读，且只读属于你 user id（一个或多个）的会话：私聊里的用户与助手消息；群聊、话题（thread）、论坛话题（forum）与频道（channel）会话（含其他成员的消息）仅在打开 `include_groups` 后读取。

@@ -19,14 +19,14 @@ import subprocess
 import sys
 import time
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from test_followups import (FOLLOWUPS, Home, OWNER, load_plugin,
+from test_followups import (FOLLOWUPS, Home, OWNER, ROOT, load_plugin,
                             tz_at_hour)  # noqa: E402
 
 
@@ -522,6 +522,217 @@ class ShadowSendViaEnv(ShadowSend):
         self.assertTrue(out["shadow"], out)
         self.assertEqual(len(self.outbox_lines()), 1)
         self.assertEqual(self.send_calls(), [])
+
+
+class ShadowTimeline(Home):
+    """`log --timeline`: the outbox and the board's decisions, one pass.
+
+    A shadowed send is recorded nowhere but the outbox, and a decision nowhere
+    but the log table, so the owner would otherwise have to read both by hand.
+    The timeline merges them newest-first, newest line on top.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.setup_shadow()
+        self.a = self.add("trip", why="utility")
+        self.b = self.add("throat", why="care")
+
+    def setup_shadow(self, on: bool = True):
+        self.fu("setup", "--owner-id", OWNER, "--dm-target", f"telegram:{OWNER}",
+                 "--timezone", self.tz, "--shadow" if on else "--no-shadow")
+
+    # -- helpers ---------------------------------------------------------------
+
+    def outbox(self) -> Path:
+        return self.home / "plugin-data" / "hermes-autonomous" / "outbox"
+
+    def outbox_line(self, name: str, at: float, ids, text: str) -> Path:
+        """One would-be DM written straight into the outbox, the way `send` does."""
+        d = self.outbox()
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / name
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"at": datetime.fromtimestamp(at, timezone.utc)
+                                 .isoformat(timespec="seconds"),
+                                 "ids": list(ids), "text": text,
+                                 "target": f"telegram:{OWNER}", "reason": "shadow"}) + "\n")
+        return p
+
+    def send(self, ids) -> dict:
+        p = self.run_cli(FOLLOWUPS, "send", "--ids", ",".join(str(i) for i in ids),
+                          stdin="☔ Tokyo tomorrow: rain\nTake an umbrella\n")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return json.loads(p.stdout)
+
+    def decide(self, fid: int, reason: str = "no news on checkup results") -> dict:
+        return self.apply({"decisions": [{"id": fid, "action": "silent", "reason": reason}],
+                          "watermark": 1.0})
+
+    def decide_line(self, at: float, fid: int, reason: str = "old news") -> None:
+        """A decision with its own clock: the timeline test needs a controlled order,
+        and an `apply` that runs after a send would always read as the newer one."""
+        c = self.db()
+        c.execute("INSERT INTO log(run_at,kind,payload) VALUES(?,?,?)",
+                  (at, "apply", json.dumps(
+                      {"decisions": [{"id": fid, "action": "silent", "reason": reason}],
+                       "watermark": 1.0}, ensure_ascii=False)))
+        c.commit()
+
+    def timeline(self, days: int | None = None) -> str:
+        args = ["log", "--timeline"] + (["--days", str(days)] if days is not None else [])
+        return self.fu(*args).stdout
+
+    def send_day(self) -> str:
+        """The outbox file name a shadow send writes to today (the install's zone)."""
+        from zoneinfo import ZoneInfo
+        return datetime.fromtimestamp(time.time(), ZoneInfo(self.tz)).strftime("%Y-%m-%d")
+
+    def yesterday_file(self, at: float) -> str:
+        from zoneinfo import ZoneInfo
+        return datetime.fromtimestamp(at, ZoneInfo(self.tz)).strftime("%Y-%m-%d") + ".jsonl"
+
+    # -- the merged view -------------------------------------------------------
+
+    def test_an_empty_board_and_outbox_are_not_an_error(self):
+        out = self.timeline()
+        self.assertEqual(out, "", out)
+        # And a plain `log` on the same empty board still says so in its own words.
+        self.assertIn("no reviews yet", self.fu("log").stdout)
+
+    def test_shadow_and_decision_share_one_timeline(self):
+        # A decision back-dated a minute, so the shadow send is the newer of the two.
+        self.decide_line(time.time() - 60, self.b, "no news on checkup results")
+        self.send([self.b, self.a])
+        out = self.timeline()
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 2, out)
+        # The newer one comes first: the send, not the decision.
+        self.assertIn("[shadow]", lines[0])
+        self.assertIn(f"ids {self.b},{self.a}", lines[0])
+        self.assertIn("☔ Tokyo tomorrow: rain", lines[0])
+        self.assertIn("[decided]", lines[1])
+        self.assertIn(f"#{self.b} silent", lines[1])
+        self.assertIn("no news on checkup results", lines[1])
+        for line in lines:
+            self.assertRegex(line, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2} \[(?:shadow|decided)\] ", line)
+
+    def test_days_zero_shows_nothing(self):
+        self.decide_line(time.time() - 60, self.b)
+        self.send([self.a])
+        self.assertEqual(self.timeline(0), "", self.timeline(0))
+
+    def test_days_filters_by_each_sources_own_clock(self):
+        today = self.send_day() + ".jsonl"
+        old = time.time() - 36 * 3600
+        self.outbox_line(self.yesterday_file(old), old, [self.b], "yesterday's would-be DM")
+        self.decide_line(old, self.b, "old news")
+        self.send([self.a])
+        recent = self.timeline(1)
+        self.assertIn("[shadow]", recent)
+        self.assertNotIn("yesterday's would-be DM", recent, recent)
+        self.assertNotIn("old news", recent, recent)
+        wider = self.timeline(2)
+        self.assertIn("yesterday's would-be DM", wider)
+        self.assertIn("old news", wider)
+        self.assertTrue((self.outbox() / today).exists())
+
+    def test_a_multiline_message_reads_as_one_line(self):
+        p = self.run_cli(FOLLOWUPS, "send", "--ids", str(self.a),
+                          stdin="line one\nline two\nline three\n")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        out = self.timeline()
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 1, out)
+        self.assertIn("line one", lines[0])
+        self.assertNotIn("line two", out)
+        self.assertNotIn("line three", out)
+        self.assertRegex(lines[0], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2} \[shadow\] ")
+
+    def test_a_plain_log_is_unchanged(self):
+        # Regression for the ordinary reading: reviews and silence records, no timeline.
+        self.decide(self.b)
+        self.fu("silence", "--reason", "busy week")
+        out = self.fu("log").stdout
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 2, out)
+        self.assertIn("silence set", lines[0])
+        self.assertIn("model", lines[0])
+        self.assertIn("mode=review", lines[1])
+        self.assertNotIn("[", out, "a plain log never shows the timeline tags")
+        self.assertNotIn("[shadow]", out)
+
+    def test_the_timeline_never_lies_about_a_real_send(self):
+        # The outbox holds only shadowed messages: with the switch off, nothing lands.
+        self.setup_shadow(False)
+        out = self.send([self.a])
+        self.assertFalse(out.get("shadow"), out)
+        self.assertEqual(self.timeline(), "", self.timeline())
+
+
+class ShadowTimelineCommand(Home):
+    """/followups log --timeline: the chat wrapper forwards the flags it is given."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_owner()
+        os.environ["HERMES_HOME"] = str(self.home)  # restored by Home's environ patch
+        self.plugin = load_plugin()
+        self.calls: list[list] = []
+
+    def argv(self, raw: str) -> list:
+        """The command line a chat call would build, without running it."""
+        def fake_run(cmd, **kw):
+            self.calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+        with mock.patch.object(self.plugin.subprocess, "run", fake_run):
+            self.plugin._followups_command(raw)
+        return self.calls[-1]
+
+    def test_log_timeline_is_forwarded(self):
+        cmd = self.argv("log --timeline")
+        self.assertIn("log", cmd)
+        self.assertIn("--timeline", cmd)
+        self.assertNotIn("--days", cmd, "the window stays at its default")
+
+    def test_log_days_is_forwarded(self):
+        cmd = self.argv("log --timeline --days 30")
+        i = cmd.index("--days")
+        self.assertEqual(cmd[i + 1], "30")
+        self.assertLess(cmd.index("--timeline"), i)
+
+    def test_a_plain_log_still_works(self):
+        cmd = self.argv("log")
+        self.assertEqual(cmd[-1], "log")
+        self.assertNotIn("--timeline", cmd)
+
+    def test_log_is_not_a_write(self):
+        self.assertNotIn("log", self.plugin._WRITES)
+
+
+class ShadowReadme(unittest.TestCase):
+    """The READMEs say how to switch shadow on and where the outbox lives."""
+
+    def test_both_readmes_cover_shadow(self):
+        for name in ("README.md", "README.zh-CN.md"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            for needle in ("shadow", "outbox", "setup --shadow", "log --timeline",
+                          "AUTONOMY_SHADOW"):
+                self.assertIn(needle, text, f"{name}: {needle}")
+
+    def test_both_readmes_disclose_agent_shell_and_decider(self):
+        # The disclosure contract of the plugin: what it reads, runs and calls.
+        for name in ("README.md", "README.zh-CN.md"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            for needle in ("hermes send", "hermes -z", "followups.py apply", "scripts/decide.py"):
+                self.assertIn(needle, text, f"{name}: {needle}")
+
+    def test_review_prompt_names_the_shadow_reply(self):
+        text = (ROOT / "prompts" / "review.md").read_text(encoding="utf-8")
+        s4 = text.split("## 4.", 1)[1].split("## 5.", 1)[0]
+        self.assertIn('"shadow": true', s4)
+        self.assertIn("**sent**", s4)
+        self.assertIn("never retry it", s4)
 
 
 if __name__ == "__main__":

@@ -201,6 +201,32 @@ board, moving the watermark and writing the diary all keep working.
   quiet then?". Turn the tool off with `followups.py setup --no-silence-tool` — the CLI and the
   `/followups pause` command stay available, and a silence that is already in force still applies.
 
+## Shadow (test the install without pinging you)
+
+Shadow mode runs the whole path — capture, review, every gate — but never delivers: what would have
+gone out is appended to an outbox instead. The way to watch, in a real week, what the install *would*
+say, with zero pings landing on you.
+
+- **Switch**: `followups.py setup --shadow` turns it on, `--no-shadow` turns it off. The environment
+  variable `AUTONOMY_SHADOW=1` / `=0` overrides the stored setting either way (how a test container
+  flips an install on without editing its settings). `followups.py shadow` prints `{"on": …}`.
+- **What it does**: `send` still refuses at night, during the cooldown, for muted categories, for more
+  than 3 ids or more than 6 lines — exactly as it would for real. A message that passes goes to
+  `<HERMES_HOME>/plugin-data/hermes-autonomous/outbox/YYYY-MM-DD.jsonl`, one JSON line per would-be
+  DM, with the ids, the body, the target and `"reason": "shadow"`. Nothing else changes: the item is
+  not booked (`sends` stays 0), but the 90-minute cooldown still runs.
+- **Reading it**: `followups.py log --timeline` (also `/followups log --timeline`) merges the outbox
+  with the board's decisions, newest first, `--days N` widens the window (default 7):
+
+  ```
+  2026-12-17 14:05 [shadow] ids 12,15 · ☔ Tokyo tomorrow: 80% chance of rain
+  2026-12-17 13:40 [decided] #7 silent — no news on checkup results
+  ```
+
+- **Two caveats**: shadow mode writes no `sends`, so turning it off later leaves those items free to go
+  out for real; and `doctor` reports `settings.shadow` as a **WARN** while it is on (it is a state you
+  chose, so `ok` stays true, and `doctor --fix` will not switch it off — only `setup --no-shadow` does).
+
 ## What it touches (disclosure)
 
 - **Reads** the Hermes session database `~/.hermes/state.db` — read-only, only sessions owned by your

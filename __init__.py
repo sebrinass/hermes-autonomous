@@ -414,7 +414,8 @@ _USAGE = (
     "Usage: /followups [list|due|why|log|doctor [--fix]|close <id>|checked <id>|outcome <id> --value …"
     "|pause [2h]|resume]\n"
     "No arguments = show everything (including closed). why = muted categories + recent decisions; "
-    "log = last 10 reviews and silence changes; doctor = check config and the cron job (read-only), "
+    "log = last 10 reviews and silence changes (--timeline merges the shadow outbox, --days N widens); "
+    "doctor = check config and the cron job (read-only), "
     "doctor --fix = repair the cron job in place. pause [2h] = no messages until then; resume lifts it."
 )
 

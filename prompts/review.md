@@ -129,6 +129,7 @@ MSG
 - `{"ok": true, "msg_id": …}` (exit 0): sent and recorded. Put `"sent": null` in the apply JSON.
 - `{"ok": false, "refused": "<reason>"}` (exit 2): nothing was sent. **Do not** work around it with your own `hermes send` or a reworded retry of the same ids; leave it for a later run (shorten the text and retry only for `too_many_lines`). Write no `decisions` entry for those ids (so they stay due), unless you would have chosen `silent` anyway.
 - `{"ok": false, "error": …}` (exit 3): delivery failed, nothing recorded. Do not retry in this run; the final reply states the reason in one line (a failed run, see §6).
+- `{"ok": true, "shadow": true}` (exit 0): shadow mode is on — the message went to the outbox instead of to `hermes send`. If `send` returns `"shadow": true`, treat it as **sent**: record the decisions/outcomes as usual, but never retry it, never reword it, and never route it through another channel. The final reply is unchanged.
 - Exit 4 (`"sent but NOT recorded"`): it went out but the store write failed. Pass the receipt it printed back through apply: `"sent": {"ids": [12, 15], "msg_id": "<msg_id>", "text": "<text>"}`. Never send again.
 
 Calling `send` twice for the same ids is refused (they are no longer due), so a retry never double-sends.

@@ -1252,23 +1252,118 @@ def cmd_why(_args) -> int:
     return 0
 
 
-def cmd_log(_args) -> int:
+def _first_line(text: str, limit: int = 80) -> str:
+    """The first non-blank line of a message, flattened to one line.
+
+    A message can be several lines; the timeline is one line per event, so the
+    rest is dropped rather than breaking the read."""
+    for line in (text or "").splitlines():
+        line = " ".join(line.split())
+        if line:
+            return line[:limit]
+    return ""
+
+
+def _outbox_entries(floor: float) -> list[tuple[float, list, str]]:
+    """Newest-first (ts, ids, text) over every outbox file at or after ``floor``.
+
+    The outbox is the only record of a shadowed send — nothing else knows it
+    happened — so it is read here rather than from the log table. A missing
+    directory is not an error: it just means nothing was shadowed yet."""
+    d = outbox_dir()
+    if not d.is_dir():
+        return []
+    out: list[tuple[float, list, str]] = []
+    for p in sorted(d.glob("*.jsonl")):
+        try:
+            lines = p.read_text(encoding="utf-8").splitlines()
+        except OSError:  # pragma: no cover - a vanished file is nothing
+            continue
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:  # pragma: no cover - a torn line is nothing
+                continue
+            if not isinstance(row, dict):
+                continue
+            try:
+                ts = datetime.fromisoformat(row["at"]).timestamp()
+            except (KeyError, TypeError, ValueError):
+                continue
+            if ts < floor:
+                continue
+            out.append((ts, row.get("ids") or [], row.get("text") or ""))
+    return sorted(out, key=lambda r: r[0], reverse=True)
+
+
+def _timeline_entry(doc: dict) -> tuple[str, str] | None:
+    """One read-aloud line out of an apply doc: the first decision, id and all.
+
+    A run makes several decisions; reading every one would bury the ones that
+    mattered, so the first is the one a review would have spoken about."""
+    for d in doc.get("decisions") or []:
+        if isinstance(d, dict) and d.get("id") is not None and d.get("action"):
+            detail = f"#{d.get('id')} {d.get('action')}"
+            reason = _first_line(d.get("reason"))
+            if reason:
+                detail = f"{detail} — {reason}"
+            return ("decided", detail)
+    return None
+
+
+def _timeline(days: int = 7, now: float | None = None) -> list[tuple[float, str, str]]:
+    """Newest-first, one line per event: shadow sends and decisions, merged.
+
+    The outbox and the log table record different things — a shadowed send
+    touches only the outbox, a decision only the log — so the two are read apart
+    and merged here, each filtered by its own clock (`at` in the outbox,
+    `run_at` in the log). ``now`` lets a fake clock read history the same way."""
+    floor = (time.time() if now is None else now) - days * 86400
+    rows: list[tuple[float, str, str]] = []
+    for ts, ids, text in _outbox_entries(floor):
+        detail = f"ids {','.join(str(i) for i in ids)}"
+        body = _first_line(text)
+        if body:
+            detail = f"{detail} · {body}"
+        rows.append((ts, "shadow", detail))
+    for run_at, _kind, doc in _recent_runs(connect(), 500):
+        if run_at < floor:
+            continue
+        entry = _timeline_entry(doc)
+        if entry:
+            rows.append((run_at, *entry))
+    return sorted(rows, key=lambda r: r[0], reverse=True)
+
+
+def _print_review(run_at: float, kind: str, doc: dict) -> None:
+    """One review line, silence records included (the audit half of the board)."""
+    if kind == "silence":
+        # "Why was it quiet then?" is answered here, next to the reviews.
+        until = _iso(doc.get("until")) if doc.get("until") else "-"
+        action = doc.get("action") or "?"
+        src = doc.get("source") or "?"
+        print(f"{_iso(run_at)[:16]}  silence {action:<7}  until={until[:16]}  {src}"
+              + (f"  {str(doc['reason'])[:40]}" if doc.get("reason") else ""))
+        return
+    decisions = doc.get("decisions") or []
+    sent = _sent_ids(doc)
+    # The apply doc carries no mode; a run that decided or sent something was a review.
+    mode = "review" if decisions or sent else "capture"
+    print(f"{_iso(run_at)[:16]}  mode={mode:<7}  sent={len(sent)}  decisions={len(decisions)}")
+
+
+def cmd_log(args) -> int:
+    """Last 10 reviews one per line; with --timeline, the outbox and the log
+    merged newest-first, so the owner reads one pass instead of two."""
+    if getattr(args, "timeline", False):
+        for ts, tag, detail in _timeline(getattr(args, "days", 7)):
+            when = _iso(ts)[:16].replace("T", " ")
+            print(f"{when} [{tag}] {detail}".rstrip())
+        return 0
     conn = connect()
     runs = _recent_runs(conn, 10)
     for run_at, kind, doc in runs:
-        if kind == "silence":
-            # The audit half of the board: "why was it quiet then?" is answered here.
-            until = _iso(doc.get("until")) if doc.get("until") else "-"
-            action = doc.get("action") or "?"
-            src = doc.get("source") or "?"
-            print(f"{_iso(run_at)[:16]}  silence {action:<7}  until={until[:16]}  {src}"
-                  + (f"  {str(doc['reason'])[:40]}" if doc.get("reason") else ""))
-            continue
-        decisions = doc.get("decisions") or []
-        sent = _sent_ids(doc)
-        # The apply doc carries no mode; a run that decided or sent something was a review.
-        mode = "review" if decisions or sent else "capture"
-        print(f"{_iso(run_at)[:16]}  mode={mode:<7}  sent={len(sent)}  decisions={len(decisions)}")
+        _print_review(run_at, kind, doc)
     if not runs:
         print("(no reviews yet)")
     return 0
@@ -1660,6 +1755,10 @@ def main() -> int:
     wy.set_defaults(fn=cmd_why)
 
     lg = sub.add_parser("log")
+    lg.add_argument("--timeline", action="store_true",
+                    help="merge the shadow outbox and the review log, newest first")
+    lg.add_argument("--days", type=int, default=7,
+                    help="how many days back --timeline goes (default 7)")
     lg.set_defaults(fn=cmd_log)
 
     sl = sub.add_parser("silence",
