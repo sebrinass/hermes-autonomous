@@ -178,6 +178,11 @@ JSON
 - Only `"ok": true` means it was written. `"ok": false` = **nothing was written**; fix per `error` and apply again;
   never resend the DM because apply failed — the send is already recorded.
 
+## 5.5 Diary pass (your own notebook)
+
+After `apply` has succeeded, and before the final reply in §6: read `prompts/diary.md` (same folder as this file) and follow it.
+Writing a diary entry is rare and voluntary — most runs write none. It never changes whether or how you send a DM, and you never mention it in a DM or in the final reply.
+
 ## 6. Final reply: [SILENT] by default, developer log is opt-in
 
 The final reply is delivered by cron and is exactly what the owner sees, so:

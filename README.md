@@ -161,6 +161,27 @@ The conversations in `scenarios/` are made-up examples; they do not belong to an
   the repo.
 - The repo ships with **no** ids, names, chats or personal scenarios — you configure them locally.
 
+## Diary
+
+On every cron wake, after the review work is done, the agent reads `prompts/diary.md` (inserted as
+§5.5 of the review prompt) and follows it. It writes an entry only when something real happened or
+something clicked — most runs write none. Writing is voluntary and never changes whether or how a DM
+goes out; it is never mentioned in a DM or in the final reply.
+
+- **Where it lives**: by default `~/.hermes/bubu-diary/diary/YYYY-MM-DD.md` (one append-only
+  markdown file per day, at most 6 entries per day). Override the location with `BUBU_DIARY_HOME` /
+  `BUBU_DIARY_DIR` (and the other `BUBU_DIARY_*` variables); run
+  `python3 "$PLUGIN/scripts/diary.py" config` to see every setting and its source. The data stays
+  outside the plugin directory, so plugin updates never touch it.
+- **Commands**: `/diary` (today), `/diary 3` (last 3 days, clamped to 1–30),
+  `/diary search <query>`. Owner-only, like `/followups`.
+- **Tools**: `diary_read` / `diary_write` / `diary_search` in the `bubu_diary` toolset. On cron they
+  are off by default; enable with `hermes tools enable bubu_diary --platform cron` (optional — the
+  prompt also shows how to run `"$PLUGIN/scripts/diary.py"` directly from the terminal).
+- **Inspect**: `python3 "$PLUGIN/scripts/diary.py" doctor` / `read`.
+- **Not memory**: the diary is the agent's own notebook; it is never fed back into hindsight and
+  never treated as confirmed facts about the owner.
+
 ## What it touches (disclosure)
 
 - **Reads** the Hermes session database `~/.hermes/state.db` — read-only, only sessions owned by your

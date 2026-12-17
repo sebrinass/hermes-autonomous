@@ -121,6 +121,22 @@ python3 $PLUGIN/scripts/followups.py doctor --fix
 - 状态存在 `~/.hermes/plugin-data/hermes-autonomous/`（SQLite + 配置，权限 0600），不进仓库。
 - 仓库里**没有**任何 id、名字、聊天记录或个人场景——都在本地配置。
 
+## 日记（Diary）
+
+每次 cron 唤醒，在正事（复盘、回写、发消息）做完之后，会读一遍 `prompts/diary.md`（已作为 §5.5
+写进复盘提示词）并照做。有真事、或者自己想明白了什么才写；绝大多数回合不写。写日记是私事，不会改变
+是否/如何发私聊，也不会在私聊或最终回复里提起。
+
+- **数据在哪**：默认 `~/.hermes/bubu-diary/diary/YYYY-MM-DD.md`（一天一个 append-only 的
+  markdown 文件，单日上限 6 条）。可用 `BUBU_DIARY_HOME` / `BUBU_DIARY_DIR` 等环境变量改；
+  `python3 "$PLUGIN/scripts/diary.py" config` 会列出全部配置项及来源。数据不在插件目录里，插件更新碰不到它。
+- **命令**：`/diary`（今天）、`/diary 3`（最近 3 天，自动夹在 1–30）、`/diary search 词`。和 `/followups` 一样仅 owner 可用。
+- **工具**：`diary_read` / `diary_write` / `diary_search`，工具集 `bubu_diary`。cron 上默认关闭，
+  需要时用 `hermes tools enable bubu_diary --platform cron` 打开（可选——不开也能用终端直接跑
+  `"$PLUGIN/scripts/diary.py"`，prompt 两种方式都写了）。
+- **回看**：`python3 "$PLUGIN/scripts/diary.py" doctor` / `read`。
+- **它不是记忆**：日记是 agent 自己的本子，不回灌 hindsight，也不被当成关于你的已确认事实。
+
 ## 它碰了什么（披露）
 
 - **读**：Hermes 的会话库 `~/.hermes/state.db`，只读，且只读属于你 user id（一个或多个）的会话：私聊里的用户与助手消息；群聊、话题（thread）、论坛话题（forum）与频道（channel）会话（含其他成员的消息）仅在打开 `include_groups` 后读取。

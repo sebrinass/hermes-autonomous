@@ -1,22 +1,28 @@
-"""hermes-autonomous — proactive follow-ups for Hermes Agent.
+"""hermes-autonomous — proactive follow-ups and a private diary for Hermes Agent.
 
 The plugin is deliberately thin: one ``/followups`` command to look at and edit
-the board. Nothing runs on its own — the review loop is an ordinary Hermes cron
-job that runs ``scripts/followups.py digest`` and then follows
-``prompts/review.md``; the cheap wake gate is ``scripts/wake.py``.
+the board, and one ``/diary`` command plus three ``bubu_diary`` tools to read,
+append to and search the agent's own notebook. Nothing runs on its own — the
+review loop is an ordinary Hermes cron job that runs
+``scripts/followups.py digest`` and then follows ``prompts/review.md``; the
+cheap wake gate is ``scripts/wake.py``; the diary engine is
+``scripts/diary.py``.
 
 No hooks, no background threads, no network calls, no credentials.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "scripts" / "followups.py"
+DIARY_SCRIPT = Path(__file__).resolve().parent / "scripts" / "diary.py"
 
 
 def _hermes_home() -> str:
@@ -54,6 +60,266 @@ def _owner_ids(home: str) -> list[str]:
         if part and part not in ids:
             ids.append(part)
     return ids
+
+
+# ---------------------------------------------------------------------------
+# Diary engine (bundled scripts/diary.py, loaded in-process)
+# ---------------------------------------------------------------------------
+
+ENGINE_MODULE_NAME = "_bubu_diary_engine"
+_ENGINE = None
+_ENGINE_PATH = None
+
+
+class EngineNotInstalled(RuntimeError):
+    """Raised when the bundled diary engine cannot be found/imported."""
+
+
+def _reset_engine_cache() -> None:
+    """Forget the loaded engine. Private: used by tests and future reloads."""
+    global _ENGINE, _ENGINE_PATH
+    _ENGINE = None
+    _ENGINE_PATH = None
+    sys.modules.pop(ENGINE_MODULE_NAME, None)
+
+
+def _load_engine():
+    global _ENGINE, _ENGINE_PATH
+    path = str(DIARY_SCRIPT)
+    if _ENGINE is not None and _ENGINE_PATH == path:
+        return _ENGINE
+    if not os.path.isfile(path):
+        raise EngineNotInstalled("bubu-diary 引擎未安装：%s 不存在" % path)
+
+    spec = importlib.util.spec_from_file_location(ENGINE_MODULE_NAME, path)
+    if spec is None or spec.loader is None:
+        raise EngineNotInstalled("bubu-diary 引擎无法加载：%s" % path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[ENGINE_MODULE_NAME] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(ENGINE_MODULE_NAME, None)
+        raise
+    _ENGINE = module
+    _ENGINE_PATH = path
+    return module
+
+
+@contextmanager
+def _diary_env():
+    """Make the engine read the current profile's diary home.
+
+    The engine only knows ``BUBU_DIARY_HOME`` (not ``HERMES_HOME``), so when
+    the caller has not set an explicit diary home, point it at
+    ``<hermes_home>/bubu-diary`` for this call and restore the environment
+    afterwards. Tests and users who set ``BUBU_DIARY_HOME`` keep full control.
+    """
+    if os.environ.get("BUBU_DIARY_HOME", "").strip():
+        yield
+        return
+    old = os.environ.get("BUBU_DIARY_HOME")
+    os.environ["BUBU_DIARY_HOME"] = str(Path(_hermes_home()) / "bubu-diary")
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop("BUBU_DIARY_HOME", None)
+        else:
+            os.environ["BUBU_DIARY_HOME"] = old
+
+
+# ---------------------------------------------------------------------------
+# Diary handlers (never raise; readable strings for errors)
+# ---------------------------------------------------------------------------
+
+def _one_line(exc: BaseException) -> str:
+    text = str(exc).strip()
+    if not text:
+        return exc.__class__.__name__
+    line = text.splitlines()[0].strip()
+    return line[:300]
+
+
+def _error(prefix: str, exc: BaseException) -> str:
+    return "%s：%s" % (prefix, _one_line(exc))
+
+
+def _int_arg(args: dict, key: str, default: int) -> int:
+    value = args.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        raise ValueError("%s 必须是整数" % key)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ValueError("%s 必须是整数" % key)
+
+
+def _handle_diary_read(args: dict | None = None, **_kwargs) -> str:
+    args = args or {}
+    try:
+        days = _int_arg(args, "days", 2)
+        if days < 1:
+            raise ValueError("days 必须 >= 1")
+        engine = _load_engine()
+        with _diary_env():
+            return engine.read_recent(days=days)
+    except EngineNotInstalled as exc:
+        return str(exc)
+    except Exception as exc:  # noqa: BLE001 - tool handlers must never raise
+        return _error("bubu-diary 读取失败", exc)
+
+
+def _handle_diary_write(args: dict | None = None, **_kwargs) -> str:
+    args = args or {}
+    try:
+        text = args.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return "缺少 text 参数：需要一条非空文本"
+        engine = _load_engine()
+        with _diary_env():
+            result = engine.write_entry(text)
+        payload = json.dumps(result, ensure_ascii=False)
+        if (
+            isinstance(result, dict)
+            and result.get("ok") is False
+            and result.get("reason") == "daily_limit"
+        ):
+            limit = result.get("limit")
+            return "今天已经写满 %s 条，不再追加。\n%s" % (limit, payload)
+        return payload
+    except EngineNotInstalled as exc:
+        return str(exc)
+    except Exception as exc:  # noqa: BLE001 - tool handlers must never raise
+        return _error("bubu-diary 写入失败", exc)
+
+
+def _handle_diary_search(args: dict | None = None, **_kwargs) -> str:
+    args = args or {}
+    try:
+        query = args.get("query")
+        if not isinstance(query, str) or not query.strip():
+            return "缺少 query 参数：需要非空查询字符串"
+        limit = _int_arg(args, "limit", 20)
+        if limit < 1:
+            raise ValueError("limit 必须 >= 1")
+        engine = _load_engine()
+        with _diary_env():
+            return engine.search_entries(query, limit=limit)
+    except EngineNotInstalled as exc:
+        return str(exc)
+    except Exception as exc:  # noqa: BLE001 - tool handlers must never raise
+        return _error("bubu-diary 搜索失败", exc)
+
+
+_DIARY_USAGE = (
+    "用法：/diary [N | search <query>] —— 空参读今天，N 读最近 N 天（1–30），"
+    "search <query> 搜索日记。"
+)
+
+
+def _diary_command(raw_args: str) -> str:
+    """Thin chat wrapper over scripts/diary.py: read, or search, the notebook."""
+    try:
+        home = _hermes_home()
+        # The diary is the owner's private notebook; same rule as /followups.
+        user_id = _session_env("HERMES_SESSION_USER_ID").strip()
+        if user_id and user_id not in _owner_ids(home):
+            return DENIED
+
+        text = (raw_args or "").strip()
+        action = "read"
+        days = 1
+        query = ""
+        if text:
+            parts = text.split(None, 1)
+            if parts[0].lower() == "search" and len(parts) == 2 and parts[1].strip():
+                action = "search"
+                query = parts[1].strip()
+            else:
+                try:
+                    days = int(text)
+                except ValueError:
+                    return _DIARY_USAGE
+                days = max(1, min(days, 30))
+
+        try:
+            engine = _load_engine()
+            with _diary_env():
+                if action == "search":
+                    return engine.search_entries(query)
+                return engine.read_recent(days=days)
+        except EngineNotInstalled as exc:
+            return str(exc)
+        except Exception as exc:  # noqa: BLE001 - a chat command must never raise
+            return _error("bubu-diary 读取失败", exc)
+    except Exception as exc:  # noqa: BLE001 - a chat command must never raise
+        return _error("bubu-diary 读取失败", exc)
+
+
+# ---------------------------------------------------------------------------
+# Tool schemas
+# ---------------------------------------------------------------------------
+
+_DIARY_READ_SCHEMA = {
+    "name": "diary_read",
+    "description": "读取布布最近的日记，按日期从旧到新。用于醒来时先看昨天的自己。",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "days": {
+                "type": "integer",
+                "description": "读最近几天，默认 2。",
+                "default": 2,
+                "minimum": 1,
+            }
+        },
+        "required": [],
+        "additionalProperties": False,
+    },
+}
+
+_DIARY_WRITE_SCHEMA = {
+    "name": "diary_write",
+    "description": "往今天的日记追加一条观察。只追加，不覆盖；到达当日上限会被拒绝。",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "text": {
+                "type": "string",
+                "description": "一条具体的观察，一句话；换行会被压成一行。",
+                "minLength": 1,
+            }
+        },
+        "required": ["text"],
+        "additionalProperties": False,
+    },
+}
+
+_DIARY_SEARCH_SCHEMA = {
+    "name": "diary_search",
+    "description": "在全部日记里做纯子串搜索，从新到旧返回命中的条目。",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "要搜索的文字（纯子串，区分大小写）。",
+                "minLength": 1,
+            },
+            "limit": {
+                "type": "integer",
+                "description": "最多显示多少条，默认 20。",
+                "default": 20,
+                "minimum": 1,
+            },
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
+}
 
 
 DENIED = "This command is only available to the owner."
@@ -112,6 +378,36 @@ def register(ctx) -> None:
         _followups_command,
         description="Show or edit the proactive follow-up board (what I'm quietly tracking)",
         args_hint="[list|due|why|log|doctor [--fix]|close <id>|checked <id>]",
+    )
+    ctx.register_command(
+        "diary",
+        _diary_command,
+        description="Read or search my own diary (default: today; N days; search <query>)",
+        args_hint="[N | search <query>]",
+    )
+    ctx.register_tool(
+        name="diary_read",
+        toolset="bubu_diary",
+        schema=_DIARY_READ_SCHEMA,
+        handler=_handle_diary_read,
+        description="读取布布最近的日记（按日期从旧到新）。",
+        emoji="📔",
+    )
+    ctx.register_tool(
+        name="diary_write",
+        toolset="bubu_diary",
+        schema=_DIARY_WRITE_SCHEMA,
+        handler=_handle_diary_write,
+        description="往今天的日记追加一条观察，永不覆盖。",
+        emoji="📔",
+    )
+    ctx.register_tool(
+        name="diary_search",
+        toolset="bubu_diary",
+        schema=_DIARY_SEARCH_SCHEMA,
+        handler=_handle_diary_search,
+        description="在全部日记里搜索命中的条目。",
+        emoji="🔎",
     )
 
 
