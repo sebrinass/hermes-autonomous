@@ -762,6 +762,19 @@ def cmd_send(args) -> int:
         # line; everything that decides *how* it goes out (delivery, shadow outbox)
         # belongs below it.
 
+        if shadow_on():
+            # Shadow: the decision is real, the delivery is not. Nothing reaches
+            # Hermes, but the cooldown still starts, so the board keeps the rhythm
+            # a real run would have had. The followups rows stay untouched — no
+            # sends, no sent_at — because a line in outbox/ is not a message that
+            # went out, and the next review must still be free to send it for real.
+            now = time.time()
+            p = record_shadow(ids, text, target, now)
+            _set_kv(conn, "last_send", now)
+            return done(0, ok=True, shadow=True, recorded=False,
+                       would_send={"ids": ids, "text": text, "target": target},
+                       outbox=str(p))
+
         rc, out, err = _hermes("send", "--to", target, "--json", "--file", "-",
                                timeout=SEND_TIMEOUT_S, stdin=text)
         if rc == 124:
@@ -840,7 +853,10 @@ def record_shadow(ids: list[int], text: str, target: str, now: float | None = No
         pass
     with open(p, "a", encoding="utf-8") as f:
         f.write(json.dumps(line, ensure_ascii=False) + "\n")
-    os.chmod(p, 0o600)
+    try:
+        os.chmod(p, 0o600)
+    except OSError:  # pragma: no cover - non-POSIX filesystem
+        pass
     return p
 
 

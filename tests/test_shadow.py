@@ -3,8 +3,9 @@
 Shadow mode is "run everything a real run runs, deliver nothing": what a real run
 would have sent goes to outbox/ instead of to Hermes, so the owner can read what
 the install would have said in the middle of a real week without one ping
-landing. Nothing here touches the delivery seam itself (that is the next step) —
-only the settings/env switch, the outbox files and doctor.
+landing. The switch, the outbox files and doctor are one half of it; the other
+half is the delivery seam: with shadow on, `send` runs every gate and refuses
+exactly like a real send, then hands nothing to Hermes.
 
     python3 -m unittest discover -s tests -v
 """
@@ -342,6 +343,185 @@ class ShadowReadonly(Home):
         out = plugin._followups_command("shadow")
         self.assertNotEqual(out, '{"on": false}')
         self.assertNotIn('"on"', out)
+
+
+class ShadowSend(Home):
+    """The delivery seam: shadow mode keeps every gate and delivers nothing.
+
+    The point of the exercise is that a shadowed send is indistinguishable from a
+    real one until it is delivered: same ids checks, same text limits, same
+    cooldown — and then no Hermes call, no receipt, no booked followup.
+    """
+
+    BODY = "☔ Tokyo tomorrow: rain\nTake an umbrella\n"
+
+    def setUp(self):
+        super().setUp()
+        self.setup_shadow()
+        self.a = self.add("trip", why="utility")
+        self.b = self.add("throat", why="care")
+
+    def setup_shadow(self, on: bool = True):
+        self.fu("setup", "--owner-id", OWNER, "--dm-target", f"telegram:{OWNER}",
+                "--timezone", self.tz, "--shadow" if on else "--no-shadow")
+
+    # -- helpers ---------------------------------------------------------------
+
+    def send(self, ids, body: str | None = None, rc: int = 0) -> dict:
+        p = self.run_cli(FOLLOWUPS, "send", "--ids", ",".join(str(i) for i in ids),
+                         stdin=self.BODY if body is None else body)
+        self.assertEqual(p.returncode, rc, p.stdout + p.stderr)
+        return json.loads(p.stdout)
+
+    def send_calls(self) -> list[list[str]]:
+        """Hermes calls that would have delivered a message."""
+        return [c for c in self.hermes_calls() if c[:1] == ["send"]]
+
+    def sends_jsonl(self) -> list[dict]:
+        f = self.bin / "sends.jsonl"
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+    def outbox_file(self) -> Path:
+        """Today's outbox file in the zone the install was set up with."""
+        from zoneinfo import ZoneInfo
+        name = datetime.fromtimestamp(time.time(), ZoneInfo(self.tz)).strftime("%Y-%m-%d")
+        return self.home / "plugin-data" / "hermes-autonomous" / "outbox" / f"{name}.jsonl"
+
+    def outbox_lines(self) -> list[dict]:
+        p = self.outbox_file()
+        return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+    def kv(self) -> dict:
+        return {r["k"]: float(r["v"]) for r in self.db().execute("SELECT * FROM kv")}
+
+    def set_last_send(self, ago_s: float):
+        c = self.db()
+        c.execute("INSERT INTO kv(k,v) VALUES('last_send',?) ON CONFLICT(k) DO UPDATE SET "
+                  "v=excluded.v", (str(time.time() - ago_s),))
+        c.commit()
+
+    # -- the shadowed path -----------------------------------------------------
+
+    def test_send_is_shadowed_and_delivers_nothing(self):
+        out = self.send([self.b, self.a])
+        self.assertEqual(out["ok"], True)
+        self.assertTrue(out["shadow"], out)
+        self.assertFalse(out["recorded"], out)
+        self.assertEqual(out["would_send"], {"ids": [self.b, self.a],
+                                                "text": self.BODY.strip(),
+                                                "target": f"telegram:{OWNER}"}, out)
+        self.assertEqual(Path(out["outbox"]), self.outbox_file(), out)
+        self.assertEqual(self.send_calls(), [], "hermes send must not be called")
+        self.assertFalse((self.bin / "sends.jsonl").exists())
+        self.assertEqual(len(self.outbox_lines()), 1)
+
+    def test_the_line_carries_what_would_have_gone_out(self):
+        self.send([self.b, self.a])
+        [line] = self.outbox_lines()
+        self.assertEqual(set(line), {"at", "ids", "text", "target", "reason"})
+        self.assertEqual(line["ids"], [self.b, self.a], "ids go out in the order chosen")
+        self.assertEqual(line["text"], self.BODY.strip())
+        self.assertEqual(line["target"], f"telegram:{OWNER}")
+        self.assertEqual(line["reason"], "shadow")
+        self.assertAlmostEqual(datetime.fromisoformat(line["at"]).timestamp(), time.time(), delta=60)
+
+    def test_the_followup_is_not_booked_but_the_cooldown_runs(self):
+        before = self.snapshot()
+        t0 = time.time()
+        self.send([self.a])
+        after = self.snapshot()
+        for table in ("followups", "watermark", "log"):
+            self.assertEqual(after[table], before[table], table)
+        r = self.row(self.a)
+        self.assertEqual((r["sends"], r["checks"], r["sent_at"], r["sent_msg_id"],
+                         r["sent_text"], r["outcome"]), (0, 0, None, None, "", None))
+        self.assertGreaterEqual(self.kv()["last_send"], t0, "the 90 minute clock starts")
+
+    def test_refusals_are_unchanged_and_fill_no_outbox(self):
+        more = [self.add(f"x{i}", why="utility") for i in range(2)]
+        cases = (([999], None, "not_found"),
+                 ([self.a, self.b, *more], None, "too_many_ids"),
+                 ([self.a], "\n".join(f"line {i}" for i in range(7)), "too_many_lines"))
+        for ids, body, reason in cases:
+            with self.subTest(reason=reason):
+                out = self.send(ids, body, rc=2)
+                self.assertEqual((out["ok"], out["refused"]), (False, reason), out)
+        self.assertEqual(self.send_calls(), [])
+        self.assertFalse(self.outbox_file().exists(), "a refusal is not a shadowed send")
+
+    def test_silence_wins_over_shadow(self):
+        # Silenced means nothing at all, not even a would-be line in the outbox.
+        self.fu("silence", "--reason", "a quiet week")
+        out = self.send([self.a], rc=2)
+        self.assertEqual((out["ok"], out["refused"]), (False, "silenced"), out)
+        self.assertEqual(self.send_calls(), [])
+        self.assertFalse(self.outbox_file().exists())
+
+    def test_cooling_wins_over_shadow(self):
+        self.set_last_send(30 * 60)
+        out = self.send([self.a], rc=2)
+        self.assertEqual(out["refused"], "cooling")
+        self.assertFalse(self.outbox_file().exists())
+
+    def test_two_shadow_sends_two_lines_two_clocks(self):
+        t0 = time.time()
+        self.send([self.a])
+        first = self.kv()["last_send"]
+        self.assertGreaterEqual(first, t0)
+        self.set_last_send(3 * 3600)  # the cooldown is a fact about the last message
+        t1 = time.time()
+        self.send([self.b])
+        second = self.kv()["last_send"]
+        self.assertEqual(len(self.outbox_lines()), 2)
+        self.assertEqual([l["ids"] for l in self.outbox_lines()], [[self.a], [self.b]])
+        self.assertGreater(second, first)
+        self.assertGreaterEqual(second, t1)
+        for fid in (self.a, self.b):
+            self.assertEqual(self.row(fid)["sends"], 0)
+
+    def test_the_same_ids_can_still_go_out_for_real(self):
+        # A shadow line is not a receipt: turning the switch off must leave the
+        # same ids free to be sent, one real message later.
+        self.send([self.a])
+        self.assertEqual(self.row(self.a)["sends"], 0)
+        self.set_last_send(3 * 3600)
+        self.setup_shadow(False)
+        out = self.send([self.a])
+        self.assertEqual(out["ok"], True)
+        self.assertNotIn("shadow", out)
+        self.assertEqual(self.row(self.a)["sends"], 1)
+        self.assertEqual(len(self.outbox_lines()), 1)
+
+    def test_a_real_send_looks_nothing_like_a_shadow_one(self):
+        # Regression: with the switch off the old contract stands, untouched.
+        self.setup_shadow(False)
+        out = self.send([self.a])
+        self.assertEqual(out, {"ok": True, "msg_id": "m-1", "ids": [self.a], "sent": 1})
+        self.assertNotIn("shadow", out)
+        self.assertEqual(len(self.sends_jsonl()), 1)
+        self.assertEqual(self.sends_jsonl()[0]["body"], self.BODY.strip())
+        self.assertFalse((self.home / "plugin-data" / "hermes-autonomous" / "outbox").exists(),
+                         "nothing was shadowed, so there is nothing to keep")
+
+
+class ShadowSendViaEnv(ShadowSend):
+    """The env switch alone turns the delivery off, without a settings key."""
+
+    def setup_shadow(self, on: bool = True):
+        self.fu("setup", "--owner-id", OWNER, "--dm-target", f"telegram:{OWNER}",
+                "--timezone", self.tz)
+        self.env["AUTONOMY_SHADOW"] = "1" if on else "0"
+
+    def test_the_env_switch_alone_delivers_nothing(self):
+        settings = json.loads(
+            (self.home / "plugin-data" / "hermes-autonomous" / "settings.json").read_text(
+                encoding="utf-8"))
+        # setup stores the explicit default, false: nothing asked for the switch.
+        self.assertFalse(settings.get("shadow"), "no settings key was written")
+        out = self.send([self.a])
+        self.assertTrue(out["shadow"], out)
+        self.assertEqual(len(self.outbox_lines()), 1)
+        self.assertEqual(self.send_calls(), [])
 
 
 if __name__ == "__main__":
