@@ -30,19 +30,17 @@ import argparse
 import json
 import os
 import re
-import shlex
-import shutil
 import sqlite3
-import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# silence.py and shadow.py are stdlib-only and import nothing from here, so the
-# whole plugin (send gate, wake line, chat command, tool, the shadow outbox) can
-# share their state.
+# silence.py, shadow.py and doctor.py are stdlib-only and import nothing from
+# here, so the whole plugin (send gate, wake line, chat command, tool, the shadow
+# outbox, the health check) can share their state.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import doctor  # noqa: E402
 import shadow  # noqa: E402
 import silence  # noqa: E402
 
@@ -778,7 +776,7 @@ def cmd_setup(args) -> int:
     # Read-only health check. stderr keeps stdout a single JSON document; a WARN
     # here is advice, never a setup failure.
     try:
-        bad = [c for c in _doctor(fix=False)["checks"] if c["status"] != "OK"]
+        bad = [c for c in _doctor_report(fix=False)["checks"] if c["status"] != "OK"]
     except Exception as e:  # noqa: BLE001
         bad = [{"status": "WARN", "name": "doctor", "detail": f"{type(e).__name__}: {e}"}]
     if bad:
@@ -885,7 +883,7 @@ def _send_result(rc: int, out: str, err: str) -> tuple[str | None, str]:
         except ValueError:
             doc = None
     if not isinstance(doc, dict):
-        return None, f"hermes send exited {rc} without a JSON result: {_last_line(err, out)}"
+        return None, f"hermes send exited {rc} without a JSON result: {doctor.last_line(err, out)}"
     if doc.get("error") or doc.get("success") is not True:
         return None, f"hermes send failed: {doc.get('error') or 'success is not true'}"
     if doc.get("skipped"):
@@ -956,7 +954,7 @@ def cmd_send(args) -> int:
                        would_send={"ids": ids, "text": text, "target": target},
                        outbox=str(p))
 
-        rc, out, err = _hermes("send", "--to", target, "--json", "--file", "-",
+        rc, out, err = doctor.hermes_run("send", "--to", target, "--json", "--file", "-",
                                timeout=SEND_TIMEOUT_S, stdin=text)
         if rc == 124:
             # It may well have gone out; only the message_id is missing. Start the
@@ -1511,279 +1509,30 @@ def cmd_log(args) -> int:
 # Upgrades have no post-update hook, so old installs keep whatever cron job the
 # README of the day told them to create. doctor finds that job and, with --fix,
 # edits it in place. It never creates, removes or recreates a job.
+# The checks live in scripts/doctor.py, which stays free of this file: this one
+# collects the values they judge (settings, owner identities, silence, shadow,
+# the board's path) and prints the report.
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
-WAKE_SCRIPT = "followup-wake.py"
-DIGEST_SCRIPT = "followup-digest.py"
-JOB_NAMES = ("proactive follow-ups", "主动跟进")
-FIX_ARGS = ("--monitor-script", WAKE_SCRIPT, "--deliver", "local", "--failure-deliver", "origin")
-_ANSI = re.compile(r"\x1b\[[0-9;]*m")
-
-# Warnings that describe a state the owner chose rather than a fault. They are
-# printed and named, but they never turn doctor's "ok" off: shadow mode is how an
-# install is tested, and doctor must still read healthy while it is on.
-NON_BLOCKING = frozenset({"settings.shadow"})
 
 
-def _hermes_home() -> Path:
-    return Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+def _doctor_report(fix: bool) -> dict:
+    """One health report: the checks doctor.py knows, fed the values followups
+    reads. Both callers (the doctor command, and setup's read-only pass) go
+    through this, so they cannot drift into judging different things.
 
-
-def _hermes(*args: str, timeout: float = 30, stdin: str | None = None) -> tuple[int, str, str]:
-    """(returncode, stdout, stderr); 127 = no hermes on PATH, 124 = timed out.
-    An argv list, never a shell: message bodies go in on ``stdin``."""
-    exe = shutil.which("hermes")
-    if not exe:
-        return 127, "", "hermes not found on PATH"
-    try:
-        p = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout,
-                           input=stdin if stdin is not None else "")
-    except subprocess.TimeoutExpired:
-        return 124, "", f"hermes {' '.join(args)} timed out"
-    except OSError as e:
-        return 126, "", f"{type(e).__name__}: {e}"
-    return p.returncode, p.stdout or "", p.stderr or ""
-
-
-def _last_line(*texts: str) -> str:
-    for t in texts:
-        lines = [l for l in (t or "").strip().splitlines() if l.strip()]
-        if lines:
-            return lines[-1].strip()
-    return ""
-
-
-def _parse_cron_text(out: str) -> list[dict]:
-    """Best effort over the human `hermes cron list` output: a job header line
-    `<id> [state]` followed by indented `Key: value` lines."""
-    jobs: list[dict] = []
-    for raw in _ANSI.sub("", out).splitlines():
-        head = re.match(r"^\s*([A-Za-z0-9_.-]{4,})\s+\[[^\]]*\]", raw)
-        if head:
-            jobs.append({"id": head.group(1)})
-            continue
-        kv = re.match(r"^\s+([A-Za-z][A-Za-z _-]*?)\s*:\s+(.*\S)\s*$", raw)
-        if kv and jobs:
-            jobs[-1][re.sub(r"[\s-]+", "_", kv.group(1).strip().lower())] = kv.group(2)
-    return jobs
-
-
-def _list_cron_jobs() -> tuple[list[dict] | None, str]:
-    """(jobs, error). Reads Hermes' own job store first: it is the source the CLI
-    renders, it carries the real field names, and it includes disabled jobs. The
-    CLI is only a fallback for stores we cannot read."""
-    store = _hermes_home() / "cron" / "jobs.json"
-    try:
-        doc = json.loads(store.read_text(encoding="utf-8"))
-        jobs = doc.get("jobs") if isinstance(doc, dict) else doc
-        if isinstance(jobs, dict):
-            jobs = list(jobs.values())
-        if isinstance(jobs, list):
-            return [j for j in jobs if isinstance(j, dict)], ""
-    except (OSError, ValueError):
-        pass
-    rc, out, err = _hermes("cron", "list", "--json")
-    if rc == 127:
-        return None, err
-    if rc == 0:
-        try:
-            doc = json.loads(out)
-        except ValueError:
-            doc = None
-        jobs = doc.get("jobs") if isinstance(doc, dict) else doc
-        if isinstance(jobs, list):
-            return [j for j in jobs if isinstance(j, dict)], ""
-    rc, out, err = _hermes("cron", "list")
-    if rc != 0:
-        return None, _last_line(err, out) or f"hermes cron list exited {rc}"
-    return _parse_cron_text(out), ""
-
-
-def _norm_job(j: dict) -> dict:
-    def g(*keys):
-        for k in keys:
-            v = j.get(k)
-            if v not in (None, "", [], {}):
-                return v
-        return None
-
-    def s(v) -> str:
-        if isinstance(v, list):
-            return ",".join(str(x) for x in v)
-        return "" if v is None else str(v)
-
-    return {
-        "id": s(g("id", "job_id")),
-        "name": s(g("name")),
-        "prompt": s(g("prompt")),
-        "script": s(g("script")),
-        "monitor_script": s(g("monitor_script", "monitor", "monitorScript")),
-        "deliver": s(g("deliver", "delivery")),
-        "failure_deliver": s(g("failure_deliver", "failureDeliver")),
-    }
-
-
-def _is_ours(job: dict) -> bool:
-    name = job["name"].lower()
-    return ("prompts/review.md" in job["prompt"]
-            or Path(job["script"]).name == DIGEST_SCRIPT
-            or any(n in name for n in JOB_NAMES))
-
-
-def _cmd(argv) -> str:
-    return " ".join(shlex.quote(a) for a in argv)
-
-
-def _create_commands() -> list[str]:
-    scripts = _hermes_home() / "scripts"
-    return [
-        f"mkdir -p {shlex.quote(str(scripts))} && cp {shlex.quote(str(PLUGIN_DIR / 'cron'))}/*.py "
-        f"{shlex.quote(str(scripts))}/",
-        # The prompt is positional on `hermes cron create`; --prompt is not a flag.
-        _cmd(["hermes", "cron", "create", "*/15 * * * *",
-              f"Read {PLUGIN_DIR / 'prompts' / 'review.md'} and follow it",
-              "--name", JOB_NAMES[0], "--monitor-script", WAKE_SCRIPT,
-              "--script", DIGEST_SCRIPT, "--deliver", "local",
-              "--failure-deliver", "origin"]),
-    ]
-
-
-def _doctor(fix: bool) -> dict:
-    checks: list[dict] = []
-    suggest: list[str] = []
-    # Names of the WARNs this run emitted that must not fail the run (see NON_BLOCKING).
-    non_blocking: set[str] = set()
-
-    def check(name: str, status: str, detail: str) -> dict:
-        c = {"name": name, "status": status, "detail": detail, "fixed": False}
-        checks.append(c)
-        return c
-
-    # a. settings
-    cur = load_settings()
-    for key, env in (("owner_id", "AUTONOMY_OWNER_ID"), ("dm_target", "AUTONOMY_DM_TARGET")):
-        if os.environ.get(env) or cur.get(key):
-            detail = "set"
-            if key == "owner_id":
-                n = len(owner_ids())
-                if n > 1:
-                    detail += f" ({n} identities)"
-            check(f"settings.{key}", "OK",
-                  detail + (f" (from {env})" if os.environ.get(env) else ""))
-        else:
-            check(f"settings.{key}", "FAIL",
-                  f"missing: run followups.py setup --{key.replace('_', '-')} …")
-    defaults = {"timezone": "system local time", "include_groups": "false (DMs only)",
-                "dev_log": "false (runs reply [SILENT])"}
-    for key, default in defaults.items():
-        if key in cur:
-            check(f"settings.{key}", "OK", str(cur[key]))
-        else:
-            check(f"settings.{key}", "OK", f"not set, using default: {default}")
-
-    # silence: always OK. It is a decision in force, not a broken setting — the only
-    # thing worth saying is when it ends and who set it. The reason is left out on
-    # purpose: it is free text, and doctor's output stays a fixed shape.
+    ``owner_ids`` is passed as the resolver, not its value: doctor asks for it
+    only once the id is set, because resolving the owner of an unconfigured
+    install raises, and the missing id is what the check has to report."""
     st = silence.effective(connect(), _now())
-    if st:
-        check("silence", "OK", f"silenced until {_iso(st['until'])} ({st['source']})")
-    else:
-        check("silence", "OK", "not silenced")
-
-    # settings.shadow: a WARN, and the only one that never counts against ok. Being
-    # in shadow is a deliberate state the owner set (test container), not a fault —
-    # flipping it off is their call, so --fix leaves it alone and only names the
-    # command that would end it. Non-blocking names are collected here and skipped
-    # by the ok computation below, which keeps the "not ok" exit code honest about
-    # real faults while the shadow warning stays visible.
-    if shadow_on():
-        c = check("settings.shadow", "WARN",
-                  "shadow mode: nothing is delivered; messages go to outbox/")
-        non_blocking.add(c["name"])
-        suggest.append(f"python3 {shlex.quote(str(PLUGIN_DIR / 'scripts' / 'followups.py'))} setup --no-shadow")
-    else:
-        check("settings.shadow", "OK", "false")
-
-    # b. the cron job(s) this plugin owns
-    raw, err = _list_cron_jobs()
-    jobs: list[dict] = []
-    if raw is None:
-        check("cron", "FAIL", f"cannot list cron jobs: {err}")
-    else:
-        jobs = [j for j in (_norm_job(r) for r in raw) if _is_ours(j)]
-        if not jobs:
-            check("cron", "WARN", "no follow-up cron job found: nothing will ever run. Create it with "
-                                  "the commands below")
-            suggest += _create_commands()
-        elif len(jobs) > 1:
-            check("cron", "WARN", f"{len(jobs)} follow-up jobs found ({', '.join(j['id'] for j in jobs)}): "
-                                  "the review runs once per job. Remove the extras with "
-                                  "hermes cron remove <id>")
-        else:
-            check("cron", "OK", f"job {jobs[0]['id']} ({jobs[0]['name'] or 'unnamed'})")
-
-    # c. each job
-    scripts = _hermes_home() / "scripts"
-    for job in jobs:
-        jid = job["id"] or "?"
-        broken: list[dict] = []
-        if job["monitor_script"]:
-            check(f"job {jid}: monitor_script", "OK", job["monitor_script"])
-        else:
-            broken.append(check(f"job {jid}: monitor_script", "WARN",
-                                "no monitor script: the agent runs unconditionally every 15 minutes"))
-        deliver = job["deliver"].strip().lower()
-        if deliver == "local":
-            check(f"job {jid}: deliver", "OK", "local")
-        elif not deliver:
-            check(f"job {jid}: deliver", "OK", "not reported by hermes; its default applies")
-        else:
-            broken.append(check(f"job {jid}: deliver", "WARN",
-                                f"deliver={job['deliver']}: every normal run posts its final reply to "
-                                "that chat; use local"))
-        for field in ("script", "monitor_script"):
-            val = job[field]
-            if not val:
-                continue
-            path = Path(val).expanduser()
-            path = path if path.is_absolute() else scripts / path
-            if path.exists():
-                check(f"job {jid}: {field} file", "OK", str(path))
-            else:
-                check(f"job {jid}: {field} file", "FAIL",
-                      f"{path} does not exist: the job fails every run. Copy the helpers back")
-                suggest.append(_create_commands()[0])
-        if not broken:
-            continue
-        edit = ["hermes", "cron", "edit", jid, *FIX_ARGS]
-        # Pointing the job at a monitor script that is not there would make every
-        # run fail (and --failure-deliver origin would then post that every 15 min).
-        wake_ok = (scripts / WAKE_SCRIPT).exists()
-        if not fix or not job["id"] or not wake_ok:
-            if not wake_ok:
-                suggest.append(_create_commands()[0])
-            suggest.append(_cmd(edit))
-            continue
-        rc, out, err = _hermes(*edit[1:])
-        for c in broken:
-            c["fixed"] = rc == 0
-            c["detail"] += (f" — fixed: {_cmd(edit)}" if rc == 0 else
-                            f" — fix failed ({_last_line(err, out) or f'exit {rc}'}): {_cmd(edit)}")
-        if rc != 0:
-            suggest.append(_cmd(edit))
-
-    # A WARN in NON_BLOCKING names a state the owner turned on (shadow), not a fault:
-    # it is reported, but it must not fail the run while the install is otherwise
-    # healthy. Everything else keeps the old rule: OK, or WARN that --fix repaired.
-    ok = all(c["status"] == "OK" or c["fixed"]
-             or (c["status"] == "WARN" and c["name"] in non_blocking)
-             for c in checks)
-    return {"ok": ok, "checks": checks, "jobs": jobs,
-            "suggested_commands": list(dict.fromkeys(suggest))}
+    return doctor.run(fix=fix, settings=load_settings(), owner_ids=owner_ids,
+                      silence_text=(f"silenced until {_iso(st['until'])} ({st['source']})"
+                                     if st else "not silenced"),
+                      shadow=shadow_on(), db_path=db_path(), plugin_root=PLUGIN_DIR)
 
 
 def cmd_doctor(args) -> int:
-    rep = _doctor(fix=args.fix)
+    rep = _doctor_report(fix=args.fix)
     if args.json:
         print(json.dumps(rep, ensure_ascii=False))
     else:

@@ -1144,7 +1144,7 @@ class Doctor(Home):
         spec = importlib.util.spec_from_file_location("followups_probe", FOLLOWUPS)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        cmd = mod._create_commands()[-1]
+        cmd = mod.doctor._create_commands()[-1]
         self.assertNotIn("--prompt", cmd)
         self.assertIn("prompts/review.md", cmd)
         self.assertLess(cmd.index("prompts/review.md"), cmd.index("--name"))
@@ -2030,7 +2030,7 @@ class SendTimeout(Home):
 
         buf = io.StringIO()
         t0 = time.time()
-        with mock.patch.object(self.mod.subprocess, "run", hang), contextlib.redirect_stdout(buf):
+        with mock.patch.object(self.mod.doctor.subprocess, "run", hang), contextlib.redirect_stdout(buf):
             rc = self.mod.cmd_send(argparse.Namespace(ids=str(self.a), text_file=str(body)))
         self.assertEqual(rc, 3)
         out = json.loads(buf.getvalue())
