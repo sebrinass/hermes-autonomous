@@ -249,7 +249,7 @@ def _wall() -> float:
 
 
 def _now() -> float:
-    """Current time, or the fake clock: AUTONOMY_FAKE_NOW, then --now (main sets it).
+    """Current time, or the fake clock: --now (main sets it), then AUTONOMY_FAKE_NOW.
 
     Replay needs to walk days of state in seconds; everything that asks "what time
     is it" must ask this, never the wall clock directly, or a replay would mix the
