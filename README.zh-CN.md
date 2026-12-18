@@ -216,6 +216,11 @@ python3 $PLUGIN/scripts/followups.py remind --key exercise-0618 --subject "morni
 
 复盘提示词里那句「跟上次发的比没有新信息就不重发」仍然保留，它是 job 用别的途径投递时的第二道防线。
 
+## 先在容器里跑一遍
+
+> 想在独立的测试实例上跑一遍再上真机？见 [`TESTBED.md`](TESTBED.md) —— 容器要求、安装、
+> 配置、cron、不花模型钱的纯机制测试、冒烟清单，以及五天验收记录模板。
+
 ## 它碰了什么（披露）
 
 - **读**：Hermes 的会话库 `~/.hermes/state.db`，只读，且只读属于你 user id（一个或多个）的会话：私聊里的用户与助手消息；群聊、话题（thread）、论坛话题（forum）与频道（channel）会话（含其他成员的消息）仅在打开 `include_groups` 后读取。
