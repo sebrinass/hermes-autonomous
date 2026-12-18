@@ -274,6 +274,13 @@ that only records the intent.
 The review prompt still says "nothing new compared to the last message, no resend", which is the
 second line of defence for the case where the job delivered through some other route.
 
+## Test it on a container first
+
+> Want to run the whole thing on a separate test instance before touching the real one?
+> See [`TESTBED.md`](TESTBED.md) — container requirements, install, setup, cron, the
+> mechanism-only tests that spend no model calls, a smoke checklist and a five-day record
+> template.
+
 ## What it touches (disclosure)
 
 - **Reads** the Hermes session database `~/.hermes/state.db` — read-only, only sessions owned by your
