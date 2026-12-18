@@ -39,10 +39,45 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# silence.py is stdlib-only and imports nothing from here, so the whole plugin
-# (send gate, wake line, chat command, tool) can share one silence state.
+# silence.py and shadow.py are stdlib-only and import nothing from here, so the
+# whole plugin (send gate, wake line, chat command, tool, the shadow outbox) can
+# share their state.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import shadow  # noqa: E402
 import silence  # noqa: E402
+
+
+def shadow_on() -> bool:
+    """Whether shadow mode is on right now (settings, or the env override).
+
+    Kept here because every send path asks it by this name; the reading of the
+    switch lives in shadow.py, which owns it.
+    """
+    return shadow.on()
+
+
+def outbox_dir() -> Path:
+    return shadow.outbox_dir(db_path().parent)
+
+
+def outbox_path(now: float | None = None) -> Path:
+    ts = _now() if now is None else now
+    day = datetime.fromtimestamp(ts, local_tz()).strftime("%Y-%m-%d")
+    return shadow.outbox_path(db_path().parent, day)
+
+
+def record_shadow(ids: list[int], text: str, target: str,
+                  now: float | None = None) -> Path:
+    """Append one would-be message to the day's outbox; returns that file.
+
+    The clock and the day name stay here: ``now`` is the install's (possibly
+    faked) clock and the file is named after the install's timezone, so shadow.py
+    gets an already-formatted date instead of growing a second clock of its own.
+    """
+    ts = _now() if now is None else now
+    return shadow.record_shadow(ids, text, target, now=ts,
+                               day=datetime.fromtimestamp(ts, local_tz()).strftime("%Y-%m-%d"),
+                               data_dir=db_path().parent)
 
 
 def local_tz():
@@ -157,19 +192,6 @@ def silence_tool() -> bool:
 
 def dm_target() -> str:
     return setting("dm_target", "AUTONOMY_DM_TARGET")
-
-
-def shadow_on() -> bool:
-    """Shadow mode: the whole decision path runs, but nothing is delivered — the
-    messages would-be sent go to outbox/ instead. settings.shadow (setup --shadow)
-    decides; AUTONOMY_SHADOW overrides it either way, so a test container can flip
-    an install on or off without editing its settings."""
-    env = os.environ.get("AUTONOMY_SHADOW", "").strip().lower()
-    if env in ("0", "false", "no", "off"):
-        return False
-    if env in ("1", "true", "yes", "on"):
-        return True
-    return (load_settings() or {}).get("shadow") is True
 
 
 NOISE = (
@@ -966,57 +988,14 @@ def cmd_send(args) -> int:
         lock.close()
 
 
-# --- shadow mode: the same decision path, a different delivery ---
+# --- shadow mode lives in scripts/shadow.py ---
 # Shadow mode runs everything a real run runs — capture, review, the send gates —
 # but never hands a message to Hermes. What would have gone out is appended to
 # outbox/YYYY-MM-DD.jsonl instead, so the owner can read "what it would have said"
 # in the middle of a real week without a single ping landing. The files live next
-# to followups.db: same owner-only permissions, same HERMES_HOME, nothing to install.
-
-
-def outbox_dir() -> Path:
-    """<HERMES_HOME>/plugin-data/hermes-autonomous/outbox, mode 0700.
-
-    Created on demand; it is only a directory the plugin itself ever reads or
-    writes, so nothing here should be treated as a public inbox."""
-    d = db_path().parent / "outbox"
-    d.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(d, 0o700)
-    except OSError:  # pragma: no cover - non-POSIX filesystem
-        pass
-    return d
-
-
-def outbox_path(now: float | None = None) -> Path:
-    """Today's outbox file (local date, so the owner reads one day at a time).
-
-    Only the path: recording is what creates it. Split off from record_shadow() so
-    a caller can point at the file it would write before anything is decided."""
-    ts = _now() if now is None else now
-    return outbox_dir() / f"{datetime.fromtimestamp(ts, local_tz()).strftime('%Y-%m-%d')}.jsonl"
-
-
-def record_shadow(ids: list[int], text: str, target: str, now: float | None = None) -> Path:
-    """Append one would-be message to the day's outbox; returns that file.
-
-    One append, one close — shadow mode adds nothing the owner has to delete, and
-    the line is the exact thing a real send would have delivered."""
-    ts = _now() if now is None else now
-    p = outbox_path(ts)
-    line = {"at": datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds"),
-            "ids": list(ids), "text": text, "target": target, "reason": "shadow"}
-    try:
-        os.chmod(p.parent, 0o700)
-    except OSError:
-        pass
-    with open(p, "a", encoding="utf-8") as f:
-        f.write(json.dumps(line, ensure_ascii=False) + "\n")
-    try:
-        os.chmod(p, 0o600)
-    except OSError:  # pragma: no cover - non-POSIX filesystem
-        pass
-    return p
+# to followups.db: same owner-only permissions, same HERMES_HOME, nothing to
+# install. The switch, the outbox files and their permissions are in shadow.py;
+# this file keeps the clock and the timezone, which shadow.py gets passed.
 
 
 def cmd_outcome(args) -> int:
@@ -1105,13 +1084,8 @@ def cmd_silence(args) -> int:
     return 0
 
 
-def cmd_shadow(_args) -> int:
-    """Report the switch as it is read right now (settings or the env override).
-
-    Read-only and deliberately tiny: it is what the review agent and the owner ask
-    for, and it must not turn a probe into a decision."""
-    print(json.dumps({"on": shadow_on()}))
-    return 0
+# `shadow` is answered by shadow.py itself (its cmd_shadow): the switch it reports
+# is shadow's own, and the subcommand registration below points at it directly.
 
 
 class ApplyError(Exception):
@@ -1969,7 +1943,7 @@ def main() -> int:
     sl.set_defaults(fn=cmd_silence)
 
     sh = sub.add_parser("shadow", help="is shadow mode on? (setup --shadow switches it)")
-    sh.set_defaults(fn=cmd_shadow)
+    sh.set_defaults(fn=shadow.cmd_shadow)
 
     dr = sub.add_parser("doctor")
     dr.add_argument("--fix", action="store_true",
