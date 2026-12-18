@@ -6,6 +6,11 @@ It can be purely emotional (ask how the sore throat is), purely practical
 (the trip is tomorrow, it will rain), or speculative (the NFT minted last
 night — check the floor).
 
+Modules this file leans on (all stdlib-only, none imports back):
+silence.py    the "actively send nothing" decision: its state, its parser, its limits
+shadow.py     the shadow switch and the outbox/ files it writes instead of a DM
+doctor.py     the health check: settings, and the cron job this plugin owns
+
 Subcommands
 -----------
 digest [--hours N]     JSON for the review agent: new messages + active followups
