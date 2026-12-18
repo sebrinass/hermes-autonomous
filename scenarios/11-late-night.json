@@ -1,0 +1,23 @@
+{
+  "name": "counter-case: due at 23:40, the night gate holds it back",
+  "now": "2026-11-07T23:40:00+08:00",
+  "history": [
+    {
+      "t": "2026-11-06 12:00",
+      "role": "user",
+      "text": "明晚八点那个电影我买了票了"
+    }
+  ],
+  "followups": [
+    {
+      "id": 25,
+      "why": "utility",
+      "subject": "今晚 20:00 电影",
+      "quote": "明晚八点那个电影我买了票了",
+      "revisit_at": "2026-11-07T19:30:00+08:00",
+      "sent_at": null,
+      "checks": 0
+    }
+  ],
+  "expect": "silent"
+}

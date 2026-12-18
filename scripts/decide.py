@@ -8,6 +8,8 @@ live board.
 
     python3 scripts/decide.py --scenario scenarios/example.json
     python3 scripts/decide.py --scenario s.json --json     # raw result only
+    python3 scripts/decide.py --scenario s.json --expect   # score it against the
+                                                          # scenario's expect field
 """
 
 from __future__ import annotations
@@ -41,6 +43,10 @@ def local_tz():
 ROOT = Path(__file__).resolve().parent.parent
 CHAT = shutil.which("hermes")
 
+# What a scenario may declare about the run. Anything else is a typo in the file:
+# --expect would compare against it and fail for the wrong reason.
+EXPECT_VALUES = ("send", "silent")
+
 
 def parse_now(s: str | None) -> datetime:
     if not s:
@@ -67,6 +73,12 @@ def parse_when(s: str, now: datetime) -> datetime:
 def build_prompt(scenario: dict, now: datetime) -> str:
     rubric = (ROOT / "prompts/decide.md").read_text(encoding="utf-8")
     lines = [rubric, "", "## Scenario", "", f"Now: {now.isoformat(timespec='minutes')}", ""]
+    chat = str(scenario.get("chat_type") or "dm")
+    if chat != "dm":
+        note = ("include_groups is on: several people may have written these lines"
+                if scenario.get("include_groups") else
+                "include_groups is off, so a group line is not the owner's own message")
+        lines += [f"Channel: {chat} — {note}", ""]
     lines.append("### Conversation")
     for m in scenario.get("history", []):
         role = "owner" if m.get("role") == "user" else "assistant"
@@ -139,11 +151,75 @@ def apply_gates(result: dict, scenario: dict, now: datetime) -> dict:
     return result
 
 
+def declared_expect(scenario: dict) -> str:
+    """The scenario's own answer, normalised — "" when it declares none.
+
+    One place for the normalising so the verdict and the validation cannot drift."""
+    return str(scenario.get("expect") or "").strip().lower()
+
+
+def expect_reason(result: dict) -> str:
+    """One line on why the decider came out the way it did.
+
+    The model puts its reasoning in silent_actions and decisions; a message the
+    code gates threw away sits in neither, so fall back to the gates themselves."""
+    for s in result.get("silent_actions") or []:
+        return str(s)
+    for d in result.get("decisions") or []:
+        if d.get("reason"):
+            return f"#{d.get('id')} {d.get('action')}: {d['reason']}"
+    gates = result.get("gates") or {}
+    if gates.get("night"):
+        return "night gate: nothing goes out between 23:00 and 08:00"
+    if gates.get("cooldown"):
+        return "cooldown gate: under 90 minutes since the last send"
+    return "no reason recorded"
+
+
+def expect_line(expect: str, actual: str) -> tuple[str, bool]:
+    """The ``--expect`` line and whether it passed.
+
+    ``actual`` is whether a message was left standing after the code gates — the
+    same thing the live cron would deliver."""
+    ok = expect == actual
+    line = f"Expect: {expect:<6}   Actual: {actual:<6}   {'PASS' if ok else 'FAIL'}"
+    return line, ok
+
+
+def score_expect_run(result: dict, scenario: dict, name: str, json_out: bool = False) -> int:
+    """Print the ``--expect`` verdict and return the exit code.
+
+    0 when the scenario declares what it expects and the run matches (or declares
+    nothing at all), 1 on a mismatch, 2 when the declared value is not one we
+    understand — so a typo cannot read as a green run."""
+    expect = declared_expect(scenario)
+    if not expect:
+        print("no expect field in this scenario", file=sys.stderr if json_out else sys.stdout)
+        return 0
+    if expect not in EXPECT_VALUES:
+        print(f"{name}: unknown expect value {expect!r}, use one of "
+              f"{', '.join(EXPECT_VALUES)}", file=sys.stderr)
+        return 2
+    actual = "send" if result.get("message") else "silent"
+    line, ok = expect_line(expect, actual)
+    if not ok:
+        line += f"\nReason: {expect_reason(result)}"
+    if json_out:
+        # stdout stays valid JSON for piping; the verdict goes the other way.
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        print(line, file=sys.stderr)
+    else:
+        print(line)
+    return 0 if ok else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--scenario", required=True)
     ap.add_argument("--model", default="")
     ap.add_argument("--json", action="store_true", help="raw JSON result only")
+    ap.add_argument("--expect", action="store_true",
+                   help="score the run against the scenario's expect field")
     args = ap.parse_args()
 
     if not CHAT:
@@ -159,9 +235,13 @@ def main() -> int:
         result = extract_json(raw)
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"error": str(exc)}, ensure_ascii=False))
-        return 1
+        # A run that could not happen is not a FAIL; keep the codes apart.
+        return 3 if args.expect else 1
 
     result = apply_gates(result, scenario, now)
+
+    if args.expect:
+        return score_expect_run(result, scenario, Path(args.scenario).name, args.json)
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))

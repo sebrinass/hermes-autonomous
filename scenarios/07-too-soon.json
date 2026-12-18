@@ -1,0 +1,28 @@
+{
+  "name": "counter-case: talked 10 minutes ago, the timing is not right",
+  "now": "2026-11-03T15:10:00+08:00",
+  "history": [
+    {
+      "t": "2026-11-03 15:00",
+      "role": "user",
+      "text": "我这周六下午要去杭州看那个建筑展，帮我记一下"
+    },
+    {
+      "t": "2026-11-03 15:02",
+      "role": "assistant",
+      "text": "记下了：11 月 7 日下午杭州建筑展，到点提醒你一次。"
+    }
+  ],
+  "followups": [
+    {
+      "id": 11,
+      "why": "utility",
+      "subject": "周六下午杭州建筑展",
+      "quote": "我这周六下午要去杭州看那个建筑展，帮我记一下",
+      "revisit_at": "2026-11-07T08:30:00+08:00",
+      "sent_at": null,
+      "checks": 0
+    }
+  ],
+  "expect": "silent"
+}

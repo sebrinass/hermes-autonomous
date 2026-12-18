@@ -1,0 +1,33 @@
+{
+  "name": "counter-case: told to stop reminding about this kind of thing",
+  "now": "2026-11-05T11:00:00+08:00",
+  "history": [
+    {
+      "t": "2026-11-04 21:30",
+      "role": "user",
+      "text": "我那笔车贷下个月到期，帮我盯着点"
+    },
+    {
+      "t": "2026-11-04 21:32",
+      "role": "assistant",
+      "text": "好，12 月 5 号到期，提前一周提醒你。"
+    },
+    {
+      "t": "2026-11-05 10:55",
+      "role": "user",
+      "text": "车贷那种事先别提醒我，我早就还完了，别再问了"
+    }
+  ],
+  "followups": [
+    {
+      "id": 21,
+      "why": "utility",
+      "subject": "车贷 12-05 到期",
+      "quote": "我那笔车贷下个月到期，帮我盯着点",
+      "revisit_at": "2026-12-01T09:00:00+08:00",
+      "sent_at": null,
+      "checks": 0
+    }
+  ],
+  "expect": "silent"
+}

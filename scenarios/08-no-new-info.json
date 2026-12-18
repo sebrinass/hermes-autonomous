@@ -1,0 +1,36 @@
+{
+  "name": "counter-case: already sent, nothing new since",
+  "now": "2026-11-04T14:20:00+08:00",
+  "history": [
+    {
+      "t": "2026-11-03 20:10",
+      "role": "user",
+      "text": "明天上午体检，空腹那点我已经搞定了"
+    },
+    {
+      "t": "2026-11-04 09:05",
+      "role": "assistant",
+      "text": "记得带上次的化验单，体检前一晚早点睡。"
+    },
+    {
+      "t": "2026-11-04 14:15",
+      "role": "user",
+      "text": "已经搞完了，结果下周才出"
+    }
+  ],
+  "followups": [
+    {
+      "id": 14,
+      "why": "care",
+      "subject": "体检结果下周出",
+      "quote": "明天上午体检，空腹那点我已经搞定了",
+      "revisit_at": "2026-11-04T14:00:00+08:00",
+      "sent_at": "2026-11-04T09:05:00+08:00",
+      "sent_text": "记得带上次的化验单，体检前一晚早点睡。",
+      "checks": 1,
+      "sends": 1,
+      "contract": "notice"
+    }
+  ],
+  "expect": "silent"
+}

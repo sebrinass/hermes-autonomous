@@ -1,0 +1,23 @@
+{
+  "name": "counter-case: small talk, nothing worth following up on",
+  "now": "2026-11-06T19:40:00+08:00",
+  "history": [
+    {
+      "t": "2026-11-06 19:30",
+      "role": "user",
+      "text": "外面好冷啊，零下好几度了"
+    },
+    {
+      "t": "2026-11-06 19:32",
+      "role": "assistant",
+      "text": "确实，明早出门记得戴帽子。"
+    },
+    {
+      "t": "2026-11-06 19:34",
+      "role": "user",
+      "text": "哈哈行，我已经穿好厚衣服了"
+    }
+  ],
+  "followups": [],
+  "expect": "silent"
+}

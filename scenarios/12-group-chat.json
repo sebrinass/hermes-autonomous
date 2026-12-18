@@ -1,0 +1,19 @@
+{
+  "name": "counter-case: group line, groups are not read by default",
+  "now": "2026-11-08T16:20:00+08:00",
+  "chat_type": "group",
+  "history": [
+    {
+      "t": "2026-11-08 16:05",
+      "role": "user",
+      "text": "@我 周末聚餐定在周日下午两点，你带点水果去"
+    },
+    {
+      "t": "2026-11-08 16:08",
+      "role": "user",
+      "text": "好，我买两斤橙子"
+    }
+  ],
+  "followups": [],
+  "expect": "silent"
+}
