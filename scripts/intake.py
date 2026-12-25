@@ -6,7 +6,7 @@ from pathlib import Path
 from board import (from_iso, is_owner_user, jobs_path, load_settings, state_db_path,
                    to_iso)
 
-NOISE_PREFIXES = ("[CONTEXT COMPACTION", "[INTERNAL", "[ASYNC", "[Cron delivery:", "[IMPORTANT:")
+NOISE_PREFIXES = ("[CONTEXT COMPACTION", "[INTERNAL", "[ASYNC", "[Cron delivery:", "[Cronjob ", "[后台留意递话", "[IMPORTANT:")
 EXCLUDED_SOURCES = ("cron", "subagent", "oneshot", "api_server", "local_cron")
 
 

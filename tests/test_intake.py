@@ -27,6 +27,42 @@ class TestIntake(TestEnv):
         for noise in ("[CONTEXT COMPACTION] xxx", "[INTERNAL] x", "[ASYNC] y", "[Cron delivery: x", "[IMPORTANT: You are running", "[SILENT]", "   "):
             self.assertIsNone(clean_user_text(noise)[1], noise)
 
+    def test_system_cron_and_own_notice_never_count_as_owner_reply(self):
+        import sys as _s
+        _s.path.insert(0, str(SCRIPTS))
+        import intake, board
+        sid = "main-bot-chat"
+        self.add_session(sid, source="local", user_id="uid:1000", chat_type="dm", started_at=self.t0 - 7200)
+        self.add_message(sid, "user", "下午四点去练", self.t0 - 300)
+        self.add_message(sid, "user", '[Cronjob "健身" output — scheduled job, not the user.]\n\n四点到了去练', self.t0 - 120)
+        self.add_message(sid, "user", "[后台留意递话 · 这是系统内部消息，不是主人发的]\n请用你自己的口吻...", self.t0 - 90)
+        self.assertIsNone(clean_user_text('[Cronjob "健身" output — scheduled job]')[1])
+        self.assertIsNone(clean_user_text("[后台留意递话 · 这是系统内部消息]")[1])
+
+        settings = board.load_settings()
+        self.assertEqual(intake.count_new_owner_messages(settings, self.t0 - 130, self.t0), 0)
+        only_owner = [m["text"] for m in intake.owner_messages_between(settings, self.t0 - 400, self.t0, limit=10)]
+        self.assertEqual(only_owner, ["下午四点去练"])
+
+        # Create active echo item with last_sent_at just before system notices: replies_since must stay empty
+        conn = board.connect()
+        fid = board.insert_followup(conn, {
+            "key": "k-notice-echo", "why": "care", "contract": "echo", "subject": "健身回音",
+            "revisit_at": self.t0 + 3600, "expires_at": self.t0 + 86400,
+            "sends": 1, "sent_at": self.t0 - 150, "last_sent_at": self.t0 - 150, "sent_msg_id": "botchat:abc",
+        }, self.t0 - 150, settings)
+        conn.commit()
+        conn.close()
+        d = self.run_json("digest")
+        item = next(x for x in d["followups"] if x["id"] == fid)
+        self.assertEqual(item["replies_since"], [])
+        # Real user reply after that IS included
+        self.add_message(sid, "user", "练完了", self.t0 - 30)
+        d2 = self.run_json("digest", "--hours", "1")
+        item2 = next(x for x in d2["followups"] if x["id"] == fid)
+        self.assertTrue(any(m["text"] == "练完了" for m in item2["replies_since"]), item2["replies_since"])
+        self.assertFalse(any("后台留意递话" in m["text"] or "Cronjob" in m["text"] for m in item2["replies_since"]))
+
     def test_owner_rules_and_groups(self):
         self.add_chat("明确排除的 cron-owner", self.t0 - 30, source="weixin", user_id="cron-owner", sid="s1")
         self.add_chat("普通私聊用户自动识别", self.t0 - 29, source="feishu", user_id="ou_feishu_1", sid="s2")
