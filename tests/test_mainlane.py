@@ -190,7 +190,6 @@ class TestMainlane(TestEnv):
         res = json.loads(p_send.stdout)
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["via"], "bot_chat")
-        import re
         self.assertIsNotNone(re.fullmatch(r"[0-9a-f]{32,64}", res["delivery_id"]), res["delivery_id"])
         self.assertEqual(self.fake_calls(), [])
         self.assertEqual(len(self.bot_deliver_calls()), 1)
@@ -305,7 +304,6 @@ class TestMainlane(TestEnv):
         self.assertIn("main_silent", text)
 
         plug = (ROOT / "plugin.yaml").read_text(encoding="utf-8")
-        import re
         self.assertIsNotNone(re.search(r'version: "1\.1\.\d+"', plug), plug)
         self.assertNotIn("update_url", plug)
 
