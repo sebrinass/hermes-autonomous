@@ -61,6 +61,13 @@ class PreDialError(ValueError):
     pass
 
 
+def _check_did(delivery_id):
+    import re
+    if not isinstance(delivery_id, str) or re.fullmatch(r"[0-9a-f]{32,64}", delivery_id) is None:
+        raise ValueError("delivery id must be 32 to 64 lowercase hex characters")
+    return delivery_id
+
+
 def _dir() -> Path:
     return Path(os.environ["FAKE_BOT_DIR"])
 
@@ -103,6 +110,7 @@ def find_canonical_live_owner(home):
 
 
 def deliver_to_live_owner(home, owner, message, delivery_id=None, presentation=None, **kw):
+    _check_did(delivery_id)
     sim_ts = float(os.environ.get("AUTONOMY_NOW") or time.time())
     _log({"op": "deliver", "delivery_id": delivery_id, "message": message, "presentation": presentation, "sim_ts": sim_ts})
     cfg = _load("cfg.json", {})
@@ -133,6 +141,7 @@ def deliver_to_live_owner(home, owner, message, delivery_id=None, presentation=N
 
 
 def await_delivery(home, delivery_id, timeout_seconds):
+    _check_did(delivery_id)
     cfg = _load("cfg.json", {})
     _log({"op": "await", "delivery_id": delivery_id, "timeout": timeout_seconds, "mode": cfg.get("mode", "settled")})
     receipts = _load("receipts.json", {})
@@ -145,6 +154,7 @@ def await_delivery(home, delivery_id, timeout_seconds):
 
 
 def read_delivery_result(home, delivery_id):
+    _check_did(delivery_id)
     _log({"op": "read", "delivery_id": delivery_id, "pid": os.getpid()})
     receipts = _load("receipts.json", {})
     r = receipts.get(delivery_id)

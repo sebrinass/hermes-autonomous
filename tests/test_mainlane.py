@@ -190,6 +190,8 @@ class TestMainlane(TestEnv):
         res = json.loads(p_send.stdout)
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["via"], "bot_chat")
+        import re
+        self.assertIsNotNone(re.fullmatch(r"[0-9a-f]{32,64}", res["delivery_id"]), res["delivery_id"])
         self.assertEqual(self.fake_calls(), [])
         self.assertEqual(len(self.bot_deliver_calls()), 1)
         doc = self.run_json("doctor")

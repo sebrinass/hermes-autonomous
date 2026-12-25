@@ -77,7 +77,7 @@ def _mood_view_safe(conn, settings, now):
 
 def _send_bot_chat(conn, settings, ids, rows, body, next_arg, now) -> dict:
     timeout_s = delivery_timeout(settings)
-    delivery_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"ha-mainlane|{sorted(ids)}|{body.strip()}|{int(now // 60)}"))
+    delivery_id = uuid.uuid5(uuid.NAMESPACE_URL, f"ha-mainlane|{sorted(ids)}|{body.strip()}|{int(now // 60)}").hex
     recent = conn.execute("SELECT detail FROM events WHERE kind='send' AND ts>=? AND ts<=?",
                           (now - 60, now + 5)).fetchall()
     for e in recent:
