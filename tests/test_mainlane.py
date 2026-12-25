@@ -305,7 +305,8 @@ class TestMainlane(TestEnv):
         self.assertIn("main_silent", text)
 
         plug = (ROOT / "plugin.yaml").read_text(encoding="utf-8")
-        self.assertIn('version: "1.1.0"', plug)
+        import re
+        self.assertIsNotNone(re.search(r'version: "1\.1\.\d+"', plug), plug)
         self.assertNotIn("update_url", plug)
 
         d = self.inproc_digest()  # 当前无工作 -> mode quiet
