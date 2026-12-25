@@ -191,11 +191,11 @@ class TestRedteamV11(TestEnv):
 
         # predial ValueError 不标 ambiguous
         self.set_bot_mode("predial_value")
-        r_pre = mainlane.deliver_to_main("predial test", "test-predial-amb", timeout_s=1)
+        r_pre = mainlane.deliver_to_main("predial test", "0" * 32, timeout_s=1)
         self.assertFalse(r_pre["ok"])
         self.assertFalse(r_pre["ambiguous"])
         self.set_bot_mode("exception")
-        r_exc = mainlane.deliver_to_main("exc test", "test-exc-amb", timeout_s=1)
+        r_exc = mainlane.deliver_to_main("exc test", "1" * 32, timeout_s=1)
         self.assertTrue(r_exc["ambiguous"])
 
     # ---- 7. 批量 query_deliveries 接口 + digest 性能 ----
@@ -206,26 +206,27 @@ class TestRedteamV11(TestEnv):
         self.assertEqual(len(fids), 60)
 
         # 构造 10 条 pending_receipts：3 done、2 太新（<45s 不查）、5 到期 pending（同一次子进程批量查）
+        import hashlib
+        labels = (["done-did-0", "done-did-1", "done-did-2", "young-did-3", "young-did-4"]
+                  + ["p-settle-1", "p-settle-2", "p-failed", "p-silent", "p-unknown"])
+        hid = {k: hashlib.md5(k.encode("utf-8")).hexdigest() for k in labels}
+        unknown_hid = hashlib.md5(b"does-not-exist-at-all").hexdigest()
         pend = {}
-        expect_pending = {}
         for i in range(3):
-            did = f"done-did-{i}"
-            pend[did] = {"ids": [fids[i]], "ts": self.t0 - 300, "state": "done", "result": "settled", "counted": True}
+            pend[hid[f"done-did-{i}"]] = {"ids": [fids[i]], "ts": self.t0 - 300, "state": "done", "result": "settled", "counted": True}
         for i in range(3, 5):
-            did = f"young-did-{i}"
-            pend[did] = {"ids": [fids[i]], "ts": self.t0 - 5, "state": "pending", "next_arg": None, "counted": True}
+            pend[hid[f"young-did-{i}"]] = {"ids": [fids[i]], "ts": self.t0 - 5, "state": "pending", "next_arg": None, "counted": True}
         specs = [
-            ("p-settle-1", fids[10], {"status": "settled", "admission_id": "x1", "reply": "批量回复1"}, True),
-            ("p-settle-2", fids[11], {"status": "settled", "admission_id": "x2", "reply": "批量回复2"}, True),
-            ("p-failed", fids[12], {"status": "failed", "admission_id": "x3", "error": "fail"}, True),
-            ("p-silent", fids[13], {"status": "settled", "admission_id": "x4", "reply": "[SILENT]"}, True),
-            ("p-unknown", fids[14], None, False),  # 查不到回执，不影响其它记录
+            (hid["p-settle-1"], fids[10], {"status": "settled", "admission_id": "x1", "reply": "批量回复1"}, True),
+            (hid["p-settle-2"], fids[11], {"status": "settled", "admission_id": "x2", "reply": "批量回复2"}, True),
+            (hid["p-failed"], fids[12], {"status": "failed", "admission_id": "x3", "error": "fail"}, True),
+            (hid["p-silent"], fids[13], {"status": "settled", "admission_id": "x4", "reply": "[SILENT]"}, True),
+            (hid["p-unknown"], fids[14], None, False),  # 查不到回执，不影响其它记录
         ]
         for did, fid, recp, counted in specs:
             pend[did] = {"ids": [fid], "ts": self.t0 - 120, "state": "pending", "next_arg": "4h", "counted": counted}
             if recp:
                 self.set_receipt(did, recp)
-                expect_pending[did] = True
 
         conn = board.connect()
         board.kv_set(conn, "pending_receipts", json.dumps(pend, ensure_ascii=False))
@@ -241,9 +242,9 @@ class TestRedteamV11(TestEnv):
         conn = self.followups_conn()
         pend_after = board.kv_json(conn, "pending_receipts", {})
         self.assertEqual(sum(1 for v in pend_after.values() if v.get("state") == "done"), 3 + 4)
-        self.assertEqual(pend_after["young-did-3"]["state"], "pending")
-        self.assertEqual(pend_after["young-did-4"]["state"], "pending")
-        self.assertEqual(pend_after["p-unknown"]["state"], "pending")  # 无回执保留待下次查
+        self.assertEqual(pend_after[hid["young-did-3"]]["state"], "pending")
+        self.assertEqual(pend_after[hid["young-did-4"]]["state"], "pending")
+        self.assertEqual(pend_after[hid["p-unknown"]]["state"], "pending")  # 无回执保留待下次查
         conn.close()
 
         reads = [c for c in self.bot_calls() if c.get("op") == "read"]
@@ -251,17 +252,17 @@ class TestRedteamV11(TestEnv):
         self.assertEqual(len({c["pid"] for c in reads}), 1, "all 5 due pending receipts must be queried in ONE subprocess")
 
         # 兼容接口验证
-        self.assertEqual(mainlane.query_delivery("p-settle-1")["reply"], "批量回复1")
-        self.assertIsNone(mainlane.query_delivery("does-not-exist-at-all"))
-        batch = mainlane.query_deliveries(["p-settle-1", "p-settle-2", "does-not-exist-at-all"])
-        self.assertEqual(batch["p-settle-1"]["reply"], "批量回复1")
-        self.assertEqual(batch["p-settle-2"]["reply"], "批量回复2")
-        self.assertIsNone(batch.get("does-not-exist-at-all"))
+        self.assertEqual(mainlane.query_delivery(hid["p-settle-1"])["reply"], "批量回复1")
+        self.assertIsNone(mainlane.query_delivery(unknown_hid))
+        batch = mainlane.query_deliveries([hid["p-settle-1"], hid["p-settle-2"], unknown_hid])
+        self.assertEqual(batch[hid["p-settle-1"]]["reply"], "批量回复1")
+        self.assertEqual(batch[hid["p-settle-2"]]["reply"], "批量回复2")
+        self.assertIsNone(batch.get(unknown_hid))
         pq = self.run_script(SCRIPTS / "deliver_botchat.py", "--home", str(self.home), "query",
-                             "--id", "p-settle-1", "--id", "p-settle-2")
+                             "--id", hid["p-settle-1"], "--id", hid["p-settle-2"])
         self.assertEqual(pq.returncode, 0, pq.stderr)
         obj = json.loads(pq.stdout.strip().splitlines()[-1])
-        self.assertTrue(obj["ok"] and set(obj["receipts"]) == {"p-settle-1", "p-settle-2"})
+        self.assertTrue(obj["ok"] and set(obj["receipts"]) == {hid["p-settle-1"], hid["p-settle-2"]})
 
     # ---- 4. setup --dm-target push 不误开旧 push ----
     def test_04_setup_dm_target_push_keeps_bot_chat_deliver_via(self):
