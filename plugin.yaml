@@ -1,5 +1,5 @@
 name: hermes-autonomous
-version: "1.1.0"
+version: "1.1.1"
 description: "Proactive companion: main Bot Chat delivery, 30-min backoff monitor, reminder echo follow-ups, mood switch and spontaneous walks."
 author: "sebrinass & xiaok"
 requires_hermes: ">=0.22.2"
