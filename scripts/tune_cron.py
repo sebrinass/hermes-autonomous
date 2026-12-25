@@ -72,6 +72,13 @@ def main(argv=None) -> int:
     try:
         with contextlib.redirect_stdout(buf):
             import cron.jobs as cj
+    except ImportError as e:
+        venv_py = Path(agent_src) / "venv" / "bin" / "python3"
+        if (not os.environ.get("HA_TUNE_REEXEC")) and venv_py.is_file() and Path(sys.executable).resolve() != venv_py.resolve():
+            os.execve(str(venv_py), [str(venv_py), str(Path(__file__).resolve()), *sys.argv[1:]],
+                      dict(os.environ, HA_TUNE_REEXEC="1"))
+        _emit({"ok": False, "error": f"import cron.jobs failed: {type(e).__name__}: {e}"})
+        return 1
     except Exception as e:
         _emit({"ok": False, "error": f"import cron.jobs failed: {type(e).__name__}: {e}"})
         return 1
