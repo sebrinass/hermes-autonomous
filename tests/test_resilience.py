@@ -58,6 +58,7 @@ class TestResilience(TestEnv):
         conn.close()
 
     def test_auto_snooze_only_unmentioned_unchanged_active(self):
+        self.update_settings(chat_jitter_minutes=0)
         a = self.add_via_apply(why="care", contract="echo", subject="A", revisit_at="now", next="now")
         b = self.add_via_apply(why="care", contract="echo", subject="B", revisit_at="now", next="now")
         c = self.add_via_apply(why="curiosity", contract="notice", subject="C", revisit_at="now")

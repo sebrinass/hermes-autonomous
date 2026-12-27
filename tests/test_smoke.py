@@ -13,6 +13,7 @@ except ImportError:
 
 class TestSmoke(TestEnv):
     def test_full_core_chain_and_cap(self):
+        self.update_settings(chat_jitter_minutes=0, chat_min_gap_minutes=0)
         self.run_json("setup", "--dm-target", "push")
         d0 = self.run_json("digest")
         self.assertIsInstance(d0, dict)
@@ -86,6 +87,7 @@ class TestSmoke(TestEnv):
         self.assertEqual(d_next["new_messages"], 0)
 
     def test_apply_resilience_and_snooze(self):
+        self.update_settings(chat_jitter_minutes=0)
         p_bad = self.run_cli("apply", input_text="{not json")
         self.assertEqual(p_bad.returncode, 2)
         self.assertFalse(json.loads(p_bad.stdout)["ok"])

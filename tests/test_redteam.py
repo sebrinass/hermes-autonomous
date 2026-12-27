@@ -35,7 +35,7 @@ class TestPromptCliConsistency(TestEnv):
         allowed = {
             "id", "action", "outcome", "next", "why", "contract", "subject", "quote",
             "hint", "revisit_at", "fire_id", "source", "source_ref", "key", "decisions",
-            "add", "notes", "mood", "code",
+            "add", "notes", "mood", "code", "origin", "share_kind",
         }
 
         def walk(obj):
@@ -52,7 +52,7 @@ class TestPromptCliConsistency(TestEnv):
             walk(parsed)
 
         # 全字段真实落库核对：提示词写的每个字段名 review.py 都真正读取
-        self.update_settings(mood=True)
+        self.update_settings(mood=True, chat_jitter_minutes=0)
         self.add_cron_fire("f-field-check", "健身-字段核对", "该锻炼了，练完说一声", self.t0 - 600)
         d = self.run_json("digest")
         self.assertTrue(any(c["fire_id"] == "f-field-check" for c in d["cron_fires"]))
@@ -80,7 +80,7 @@ class TestPromptCliConsistency(TestEnv):
         self.assertAlmostEqual(r2["revisit_at"] - self.t0, 1800, delta=5)
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM notes WHERE text LIKE '%嗓子有点哑%'").fetchone()[0], 1)
         mood_state = json.loads(board.kv_get(conn, "mood_state"))
-        self.assertGreater(mood_state["score"], 60)
+        self.assertEqual(mood_state["state"], "normal")
         conn.close()
 
     def test_real_bash_followups_cli_from_wrapper(self):
@@ -172,6 +172,7 @@ class TestMonitorSevenDays(TestEnv):
             self.assertEqual(wake_line(t), "quiet")
 
     def test_unhandled_due_auto_snooze_and_hash_suppression(self):
+        self.update_settings(chat_jitter_minutes=0)
         # 对齐到 30 分钟桶起点（t0 是 13:00 整）
         fid = self.add_via_apply(why="care", contract="echo", subject="没理会的到期条目", revisit_at="now")
         line = wake_line(self.t0)

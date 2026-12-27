@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-USAGE = "用法：/followups [list [--all] | log | doctor | close <id...> | pause [2h] | resume]"
+USAGE = "用法：/followups [list [--all] | log | doctor | close <id...> | pause [2h] | resume | interests [list | add <text...> | remove <text...> | reset]]"
 DENIED = "只有主人能用这个命令。"
 
 _STAY_SILENT_SCHEMA = {
@@ -102,6 +102,8 @@ def _handle_command(raw_args="", **kwargs) -> str:
             return _run_cli(["silence", "--for", dur, "--source", "owner", "--reason", "owner pause"])
         if sub == "resume":
             return _run_cli(["silence", "--owner-resume", "--source", "owner"])
+        if sub == "interests":
+            return _run_cli(["interests"] + tokens[1:])
         return USAGE
     except Exception as e:
         return f"命令执行异常：{e}"
@@ -127,8 +129,8 @@ def _handle_stay_silent(args: dict | None = None, **kwargs) -> str:
 
 def register(ctx) -> None:
     ctx.register_command("followups", _handle_command,
-                         description="查看和管理主动关心看板（list/log/doctor/close/pause/resume）",
-                         args_hint="[list [--all] | log | doctor | close <id...> | pause [2h] | resume]")
+                         description="查看和管理主动关心看板（list/log/doctor/close/pause/resume/interests）",
+                         args_hint="[list [--all] | log | doctor | close <id...> | pause [2h] | resume | interests [list | add <text...> | remove <text...> | reset]]")
     ctx.register_tool(name="stay_silent", toolset="hermes_autonomy", schema=_STAY_SILENT_SCHEMA,
                       handler=_handle_stay_silent, description="让助手安静一段时间（默认 30 分钟），期间不发主动消息。")
 

@@ -125,15 +125,15 @@ class TestScenarios(TestEnv):
         self.assertTrue(d["outing"]["go"])
         self.assertIsNotNone(d["mood"])
         res = self.run_json("apply", input_text=json.dumps({
-            "add": [{"why": "share", "contract": "notice", "source": "outing", "subject": "路边猫咖的新品种猫",
-                     "quote": "真实摘录：店里来了一只异瞳白猫", "revisit_at": "+1d", "hint": "像随口聊天一样讲给他听"}],
-            "mood": [{"code": "fun"}]}))
+            "add": [{"why": "share", "contract": "notice", "origin": "outing", "share_kind": "other",
+                     "subject": "路边猫咖的新品种猫",
+                     "quote": "真实摘录：店里来了一只异瞳白猫", "revisit_at": "+1d", "hint": "像随口聊天一样讲给他听"}]}))
         fid = res["applied"]["added"][0]
         conn = self.followups_conn()
         rev = conn.execute("SELECT revisit_at FROM followups WHERE id=?", (fid,)).fetchone()[0]
         conn.close()
         self.assertEqual(len(self.bot_deliver_calls()), 0)
-        REPORT.append(f"  {_fmt(wts)} 窗口触发出门 → 带回 1 件见闻 #{fid}（revisit_at=+1d，当天未立刻发送，心情因 fun 变好）")
+        REPORT.append(f"  {_fmt(wts)} 窗口触发出门 → 带回 1 件见闻 #{fid}（revisit_at=+1d，当天未立刻发送）")
 
         self.set_now(rev + 60)
         d2 = self.inproc_digest()
@@ -142,11 +142,12 @@ class TestScenarios(TestEnv):
         self.assertTrue(s1["ok"])
         REPORT.append(f"  {_fmt(rev + 60)} 第二天到点后进入 due → 分享一次 → notice 自动闭环（不再追问）")
 
-        # 低心情 utility 照常发（当前时间已超过上次发送 30 分钟冷却）
+        # 低心情（近 24h 三次发送失败）utility 照常发（当前时间已超过上次发送 30 分钟冷却）
         now_low = rev + 3600
         self.set_now(now_low)
         conn = self.followups_conn()
-        board.kv_set(conn, "mood_state", json.dumps({"score": 30.0, "interest": 20.0, "ts": now_low}))
+        for k in range(3):
+            conn.execute("INSERT INTO send_errors (ts, ids, error) VALUES (?,?,?)", (now_low - 100 - k, "1", "simulated"))
         conn.commit()
         conn.close()
         u = self.add_via_apply(why="utility", contract="notice", subject="交水电费提醒", revisit_at="now")

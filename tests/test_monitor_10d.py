@@ -202,8 +202,8 @@ class TestMonitor10DayFaultInjection(TestEnv):
 
             if d["outing"] and d["outing"].get("go") and day_idx % 2 == 0:
                 wid = d["outing"]["window_id"]
-                adds.append({"why": "share", "contract": "notice", "source": "outing",
-                             "key": f"share-{wid}", "subject": "路边猫咖来了一只异瞳白猫",
+                adds.append({"why": "share", "contract": "notice", "origin": "outing", "share_kind": "other",
+                             "source": "outing", "key": f"share-{wid}", "subject": "路边猫咖来了一只异瞳白猫",
                              "quote": "真实原文：店里新来了一只蓝黄异瞳白猫，特别亲人",
                              "hint": "像随口分享一样跟他说", "revisit_at": "+1d"})
 

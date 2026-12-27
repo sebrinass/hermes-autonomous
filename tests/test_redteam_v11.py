@@ -53,6 +53,7 @@ def find_git_bash():
 class TestRedteamV11(TestEnv):
     # ---- 2. 防“自己关自己” already_covered ----
     def test_01_already_covered_rejected_for_botchat_delivered_items(self):
+        self.update_settings(chat_jitter_minutes=0)
         self.set_bot_mode("settled", reply="维生素吃了没")
         r_add = self.run_json("apply", input_text=json.dumps({
             "add": [{"why": "care", "contract": "echo", "subject": "维生素跟进", "revisit_at": "+4h"}]
@@ -492,6 +493,7 @@ class TestRedteamV11(TestEnv):
         self.assertEqual(self.run_script(WAKE_PY).stdout.strip(), "quiet")
 
     def test_09_blackbox_model_crash_three_rounds_backoff_readonly_wake(self):
+        self.update_settings(chat_jitter_minutes=0)
         r = self.run_json("apply", input_text=json.dumps({
             "add": [{"why": "care", "contract": "echo", "subject": "崩溃测试到期项", "revisit_at": "now"}]
         }, ensure_ascii=False))

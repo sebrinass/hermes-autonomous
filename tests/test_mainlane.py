@@ -23,6 +23,7 @@ TUNE_PY = SCRIPTS / "tune_cron.py"
 
 class TestMainlane(TestEnv):
     def test_01_settled_notice_and_echo_store_real_reply(self):
+        self.update_settings(chat_min_gap_minutes=0)
         reply = "练完啦？今天腿还是胸，随口跟我说说"
         self.set_bot_mode("settled", reply=reply)
         nid = self.add_via_apply(why="utility", contract="notice", subject="带钥匙提醒", revisit_at="now")
@@ -63,6 +64,7 @@ class TestMainlane(TestEnv):
         self.assertEqual(len(self.bot_deliver_calls()), 3)
 
     def test_02_duplicate_same_minute_only_one_delivery(self):
+        self.update_settings(chat_min_gap_minutes=0)
         eid = self.add_via_apply(why="care", contract="echo", subject="维生素回音", revisit_at="now")
         s1 = self.inproc_send(eid, "问他维生素开吃没", next_arg="2h")
         self.assertTrue(s1["ok"])
@@ -248,6 +250,7 @@ class TestMainlane(TestEnv):
         self.assertEqual(cnt, 1)
 
     def test_10_wake_bucket_fingerprint_readonly_and_night_quiet(self):
+        self.update_settings(chat_jitter_minutes=0)
         fid = self.add_via_apply(why="care", contract="echo", subject="训练追问", revisit_at="now")
         db_file = board.db_path()
         before = hashlib.sha256(db_file.read_bytes()).hexdigest()
@@ -273,6 +276,7 @@ class TestMainlane(TestEnv):
             self.assertEqual(wake_line(d.timestamp()), "quiet")
 
     def test_11_apply_contract_why_fix_and_close_ignores_meta(self):
+        self.update_settings(chat_jitter_minutes=0)
         fid = self.add_via_apply(why="curiosity", contract="notice", subject="维生素要不要重新吃", revisit_at="4h")
         r = self.inproc_apply({"decisions": [{"id": fid, "action": "silent", "next": "1h", "contract": "echo", "why": "care"}]})
         self.assertTrue(r["ok"] and fid in r["applied"]["updated"])
@@ -304,7 +308,7 @@ class TestMainlane(TestEnv):
         self.assertIn("main_silent", text)
 
         plug = (ROOT / "plugin.yaml").read_text(encoding="utf-8")
-        self.assertIsNotNone(re.search(r'version: "1\.1\.\d+"', plug), plug)
+        self.assertIsNotNone(re.search(r'version: "1\.2\.\d+"', plug), plug)
         self.assertNotIn("update_url", plug)
 
         d = self.inproc_digest()  # 当前无工作 -> mode quiet
@@ -325,7 +329,7 @@ class TestMainlane(TestEnv):
         self.assertEqual(len(self.bot_deliver_calls()), 0)
 
         msg_hi = mainlane.compose_notice([{"subject": "A"}, {"subject": "B"}, {"subject": "C"}], "要点正文", {"band": "high"})
-        self.assertIn("涉及事项：A；B", msg_hi)
+        self.assertIn("由头：A；B", msg_hi)
         self.assertNotIn("C；", msg_hi.splitlines()[2])
         self.assertIn("心情不错", msg_hi)
         self.assertIn("要点正文", msg_hi)

@@ -1,52 +1,20 @@
 """主动消息投递：默认经主会话 Bot Chat（deliver_botchat 桥），保留显式 push 回退。"""
 import json
-import os
-import shutil
-import subprocess
-import sys
 import uuid
-from pathlib import Path
 
-from board import (contract_max, deliver_via, delivery_timeout, kv_get, kv_json,
-                   kv_set, log_event, parse_time_spec)
-from gates import daily_counts, send_block
+import cadence
 import mainlane
+from board import (contract_max, deliver_via, delivery_timeout, kv_json, kv_set,
+                   log_event, parse_time_spec)
+from gates import daily_counts, is_charged, send_block
+from pushlane import hermes_command, raw_send  # noqa: F401  (hermes_command re-exported for CLI/tests)
 
 SEND_TIMEOUT = 45
 
 
-def hermes_command() -> list:
-    env_bin = (os.environ.get("AUTONOMY_HERMES_BIN") or "").strip()
-    candidates = [env_bin, shutil.which("hermes"), str(Path.home() / ".local" / "bin" / "hermes")]
-    b = next((c for c in candidates if c and (os.path.isfile(c) or shutil.which(c))), "hermes")
-    low = b.lower()
-    if low.endswith(".py"):
-        return [sys.executable, b]
-    if low.endswith((".cmd", ".bat")):
-        return ["cmd", "/c", b]
-    return [b]
-
-
-def _last_doc(out: str):
-    dec = json.JSONDecoder()
-    pos = out.rfind("{")
-    fallback = None
-    while pos >= 0:
-        try:
-            doc, _ = dec.raw_decode(out[pos:])
-            if isinstance(doc, dict):
-                if any(k in doc for k in ("success", "message_id", "error")):
-                    return doc
-                if fallback is None:
-                    fallback = doc
-        except Exception:
-            pass
-        pos = out.rfind("{", 0, pos)
-    return fallback
-
-
 def _record_error(conn, ids, error, now, commit=True):
-    conn.execute("INSERT INTO send_errors (ts, ids, error) VALUES (?,?,?)", (now, ",".join(map(str, ids)), str(error)[:1000]))
+    conn.execute("INSERT INTO send_errors (ts, ids, error) VALUES (?,?,?)",
+                 (now, ",".join(map(str, ids)), str(error)[:1000]))
     if commit:
         conn.commit()
 
@@ -62,30 +30,44 @@ def _mark_cron_fires_seen(conn, rows, now) -> None:
     if marked:
         offered = kv_json(conn, "offered_cron_fires", []) or []
         if isinstance(offered, list) and offered:
-            kv_set(conn, "offered_cron_fires", json.dumps([x for x in offered if x not in marked], ensure_ascii=False))
+            kv_set(conn, "offered_cron_fires",
+                   json.dumps([x for x in offered if x not in marked], ensure_ascii=False))
 
 
 def _mood_view_safe(conn, settings, now):
-    if not settings.get("mood"):
-        return None
     try:
-        from mood import load as mood_load, view as mood_view
-        return mood_view(mood_load(conn, now))
+        from mood import stored_view
+        return stored_view(conn, settings)
     except Exception:
         return None
 
 
-def _send_bot_chat(conn, settings, ids, rows, body, next_arg, now) -> dict:
-    timeout_s = delivery_timeout(settings)
-    delivery_id = uuid.uuid5(uuid.NAMESPACE_URL, f"ha-mainlane|{sorted(ids)}|{body.strip()}|{int(now // 60)}").hex
+def _find_dup_send(conn, delivery_id, now):
     recent = conn.execute("SELECT detail FROM events WHERE kind='send' AND ts>=? AND ts<=?",
                           (now - 60, now + 5)).fetchall()
     for e in recent:
         try:
             if json.loads(e["detail"] or "{}").get("delivery_id") == delivery_id:
-                return {"ok": True, "duplicate": True, "ids": ids, "via": "bot_chat", "delivery_id": delivery_id}
+                return True
         except Exception:
             pass
+    return False
+
+
+def _pending_save(conn, delivery_id, rec) -> None:
+    pending = kv_json(conn, "pending_receipts", {}) or {}
+    if not isinstance(pending, dict):
+        pending = {}
+    pending[delivery_id] = rec
+    kv_set(conn, "pending_receipts", json.dumps(pending, ensure_ascii=False))
+
+
+def _send_bot_chat(conn, settings, ids, rows, body, next_arg, now, charged=False) -> dict:
+    timeout_s = delivery_timeout(settings)
+    delivery_id = uuid.uuid5(uuid.NAMESPACE_URL,
+                             f"ha-mainlane|{sorted(ids)}|{body.strip()}|{int(now // 60)}").hex
+    if _find_dup_send(conn, delivery_id, now):
+        return {"ok": True, "duplicate": True, "ids": ids, "via": "bot_chat", "delivery_id": delivery_id}
 
     mview = _mood_view_safe(conn, settings, now)
     notice_message = mainlane.compose_notice(list(rows.values()), body, mview,
@@ -129,7 +111,8 @@ def _send_bot_chat(conn, settings, ids, rows, body, next_arg, now) -> dict:
             closed.append(fid)
         kv_set(conn, "last_send", repr(now))
         log_event(conn, "send", {"ids": ids, "whys": whys, "text": reply[:1200], "intent": body[:600],
-                                 "via": "bot_chat", "delivery_id": delivery_id, "message_id": mid}, now)
+                                 "via": "bot_chat", "delivery_id": delivery_id, "message_id": mid,
+                                 "charged": bool(charged)}, now)
         _mark_cron_fires_seen(conn, rows, now)
         conn.commit()
         return {"ok": True, "ids": ids, "via": "bot_chat", "settled": True, "delivery_id": delivery_id,
@@ -147,15 +130,11 @@ def _send_bot_chat(conn, settings, ids, rows, body, next_arg, now) -> dict:
                     rev = ts
             conn.execute("UPDATE followups SET revisit_at=?, sends=?, sent_at=?, last_sent_at=?, sent_msg_id=?, sent_text=? WHERE id=?",
                          (rev, ns, now, now, mid, "（已递主会话，排队中）", fid))
-        pending = kv_json(conn, "pending_receipts", {}) or {}
-        if not isinstance(pending, dict):
-            pending = {}
-        pending[delivery_id] = {"ids": ids, "ts": now, "state": "pending", "next_arg": next_arg, "counted": True}
-        kv_set(conn, "pending_receipts", json.dumps(pending, ensure_ascii=False))
+        _pending_save(conn, delivery_id, {"ids": ids, "ts": now, "state": "pending", "next_arg": next_arg, "counted": True})
         kv_set(conn, "last_send", repr(now))
         log_event(conn, "send", {"ids": ids, "whys": [rows[i]["why"] for i in ids], "text": body[:600],
                                  "intent": body[:600], "queued_only": True, "via": "bot_chat",
-                                 "delivery_id": delivery_id, "message_id": mid}, now)
+                                 "delivery_id": delivery_id, "message_id": mid, "charged": bool(charged)}, now)
         _mark_cron_fires_seen(conn, rows, now)
         conn.commit()
         return {"ok": True, "queued": True, "settled": False, "delivery_id": delivery_id, "ids": ids,
@@ -170,17 +149,13 @@ def _send_bot_chat(conn, settings, ids, rows, body, next_arg, now) -> dict:
         return {"ok": False, "refused": "main_silent", "error": "main chat chose [SILENT], deferred 1h",
                 "ids": ids, "delivery_id": delivery_id}
     if res.get("ambiguous"):
-        # 网络/桥异常但可能已到达对端：不加 sends、不动 last_send，顺延 30 分钟观察并登记 pending 对账
         for fid in ids:
             conn.execute("UPDATE followups SET revisit_at=? WHERE id=? AND status='active'", (now + 1800, fid))
         err = res.get("error") or "bot_chat deliver uncertain"
         _record_error(conn, ids, f"ambiguous_deliver: {err}", now, commit=False)
-        pending = kv_json(conn, "pending_receipts", {}) or {}
-        if not isinstance(pending, dict):
-            pending = {}
-        pending[delivery_id] = {"ids": ids, "ts": now, "state": "pending", "next_arg": next_arg, "counted": False}
-        kv_set(conn, "pending_receipts", json.dumps(pending, ensure_ascii=False))
-        log_event(conn, "send_ambiguous", {"delivery_id": delivery_id, "ids": ids, "error": str(err)[:300]}, now)
+        _pending_save(conn, delivery_id, {"ids": ids, "ts": now, "state": "pending", "next_arg": next_arg, "counted": False})
+        log_event(conn, "send_ambiguous", {"delivery_id": delivery_id, "ids": ids, "error": str(err)[:300],
+                                           "charged": bool(charged)}, now)
         conn.commit()
         return {"ok": False, "ambiguous": True, "error": f"ambiguous_deliver: {str(err)[:280]}",
                 "ids": ids, "delivery_id": delivery_id}
@@ -189,31 +164,13 @@ def _send_bot_chat(conn, settings, ids, rows, body, next_arg, now) -> dict:
     return {"ok": False, "error": str(err)[:300], "ids": ids, "delivery_id": delivery_id}
 
 
-def _send_push(conn, settings, ids, rows, body, next_arg, now) -> dict:
-    target = str(settings.get("dm_target") or "").strip()
-    hcmd = hermes_command()
-    args = ["send", "--to", target, "--json", "--file", "-"]
-    try:
-        try:
-            p = subprocess.run(hcmd + args, input=body, capture_output=True, text=True, encoding="utf-8", timeout=SEND_TIMEOUT)
-        except OSError:
-            p = subprocess.run([sys.executable, hcmd[0]] + args, input=body, capture_output=True, text=True, encoding="utf-8", timeout=SEND_TIMEOUT)
-    except Exception as e:
-        _record_error(conn, ids, f"spawn failed: {e}", now)
-        return {"ok": False, "error": f"hermes spawn failed: {e}", "ids": ids}
-    doc = _last_doc(p.stdout or "")
-    ok_doc = (p.returncode == 0 and isinstance(doc, dict) and doc.get("success") is True
-              and not doc.get("error") and not doc.get("skipped"))
-    mid = str((doc or {}).get("message_id") or "").strip() if ok_doc else ""
-    if ok_doc and not mid and target.split(":", 1)[0].strip().lower() == "push":
-        mid = f"push-{int(now * 1000)}-{uuid.uuid4().hex[:8]}"
-    if not ok_doc or not mid:
-        err = (doc or {}).get("error") or (doc or {}).get("reason") or (p.stderr or "").strip() or (p.stdout or "").strip() or f"exit {p.returncode}"
-        _record_error(conn, ids, str(err), now)
-        return {"ok": False, "error": f"send failed: {str(err)[:300]}", "ids": ids}
+def _send_push(conn, settings, ids, rows, body, next_arg, now, charged=False) -> dict:
+    mid, target, err_rec, err_out = raw_send(settings, body, now)
+    if err_rec:
+        _record_error(conn, ids, err_rec, now)
+        return {"ok": False, "error": err_out, "ids": ids}
 
-    closed, sched, sends_map = [], {}, {}
-    whys = []
+    closed, sched, sends_map, whys = [], {}, {}, []
     for fid in ids:
         r = rows[fid]
         why, contract = r["why"], r["contract"]
@@ -245,9 +202,11 @@ def _send_push(conn, settings, ids, rows, body, next_arg, now) -> dict:
                      (outc, ns, now, now, mid, body[:1200], fid))
         closed.append(fid)
     kv_set(conn, "last_send", repr(now))
-    log_event(conn, "send", {"ids": ids, "whys": whys, "text": body[:1200], "target": target, "message_id": mid}, now)
+    log_event(conn, "send", {"ids": ids, "whys": whys, "text": body[:1200], "target": target,
+                             "message_id": mid, "charged": bool(charged)}, now)
     conn.commit()
-    return {"ok": True, "ids": ids, "target": target, "message_id": mid, "sends": sends_map, "closed": closed, "scheduled": sched}
+    return {"ok": True, "ids": ids, "target": target, "message_id": mid, "sends": sends_map,
+            "closed": closed, "scheduled": sched}
 
 
 def send_items(conn, settings, raw_ids, text, next_arg=None, now=None) -> dict:
@@ -272,11 +231,71 @@ def send_items(conn, settings, raw_ids, text, next_arg=None, now=None) -> dict:
         if (r["sends"] or 0) >= contract_max(r["why"], r["contract"]):
             return {"ok": False, "refused": "cap", "error": f"item {fid} reached max sends", "ids": ids}
         rows[fid] = r
+    charged = any(is_charged(r) for r in rows.values())
+    if charged:
+        gate_ok, gate_reason = cadence.charge_gate(conn, settings, now)
+        if not gate_ok:
+            return {"ok": False, "refused": gate_reason, "error": f"blocked by {gate_reason}", "ids": ids}
     max_share = int(settings.get("share_daily_max") or 0)
     n_share = sum(1 for r in rows.values() if r["why"] == "share")
     if n_share and daily_counts(conn, settings, now)["share_sent_today"] + n_share > max_share:
         return {"ok": False, "refused": "share_daily_cap", "error": "share daily cap reached", "ids": ids}
-
     if deliver_via(settings) == "push":
-        return _send_push(conn, settings, ids, rows, body, next_arg, now)
-    return _send_bot_chat(conn, settings, ids, rows, body, next_arg, now)
+        return _send_push(conn, settings, ids, rows, body, next_arg, now, charged=charged)
+    return _send_bot_chat(conn, settings, ids, rows, body, next_arg, now, charged=charged)
+
+
+def send_ping(conn, settings, text, now) -> dict:
+    body = (text or "").strip()
+    if not body:
+        return {"ok": False, "error": "non-empty text is required"}
+    blocked, reason = send_block(conn, settings, now)
+    if blocked:
+        return {"ok": False, "refused": reason, "error": f"blocked by gate: {reason}"}
+    gate_ok, gate_reason = cadence.charge_gate(conn, settings, now)
+    if not gate_ok:
+        return {"ok": False, "refused": gate_reason, "error": f"blocked by {gate_reason}"}
+    delivery_id = uuid.uuid5(uuid.NAMESPACE_URL, f"ha-ping|{body}|{int(now // 60)}").hex
+    if _find_dup_send(conn, delivery_id, now):
+        return {"ok": True, "duplicate": True, "ping": True, "via": "bot_chat", "delivery_id": delivery_id}
+    mview = _mood_view_safe(conn, settings, now)
+    message = mainlane.compose_ping(body, mview, owner_name=str(settings.get("owner_name") or "主人"))
+    res = mainlane.deliver_to_main(message, delivery_id, timeout_s=delivery_timeout(settings))
+    mid = f"botchat:{delivery_id}"
+    if res.get("ok") and res.get("settled") and res.get("reply"):
+        reply = res["reply"]
+        kv_set(conn, "last_send", repr(now))
+        log_event(conn, "send", {"ping": True, "charged": True, "text": reply[:1200], "intent": body[:600],
+                                 "via": "bot_chat", "delivery_id": delivery_id,
+                                 "message_id": mid}, now)
+        conn.commit()
+        return {"ok": True, "ping": True, "via": "bot_chat", "delivery_id": delivery_id,
+                "main_reply": reply[:300]}
+    if res.get("admitted") and not res.get("settled"):
+        _pending_save(conn, delivery_id, {"ids": [], "ts": now, "state": "pending",
+                                          "next_arg": None, "counted": False, "ping": True})
+        kv_set(conn, "last_send", repr(now))
+        log_event(conn, "send", {"queued_only": True, "ping": True, "charged": True, "ids": [],
+                                 "text": body[:600], "intent": body[:600], "via": "bot_chat",
+                                 "delivery_id": delivery_id, "message_id": mid}, now)
+        conn.commit()
+        return {"ok": True, "queued": True, "settled": False, "ping": True, "delivery_id": delivery_id,
+                "note": "已持久化递入主会话队列，主会话空闲后自动开口"}
+    if res.get("settled"):
+        _record_error(conn, [], "main_silent: settled without valid reply", now, commit=False)
+        conn.commit()
+        return {"ok": False, "refused": "main_silent", "error": "main chat chose [SILENT]",
+                "delivery_id": delivery_id}
+    if res.get("ambiguous"):
+        err = res.get("error") or "bot_chat deliver uncertain"
+        _record_error(conn, [], f"ambiguous_deliver: {err}", now, commit=False)
+        _pending_save(conn, delivery_id, {"ids": [], "ts": now, "state": "pending",
+                                          "next_arg": None, "counted": False, "ping": True})
+        log_event(conn, "send_ambiguous", {"delivery_id": delivery_id, "ids": [], "ping": True,
+                                           "charged": True, "error": str(err)[:300]}, now)
+        conn.commit()
+        return {"ok": False, "ambiguous": True,
+                "error": f"ambiguous_deliver: {str(err)[:280]}", "delivery_id": delivery_id}
+    err = res.get("error") or f"bot_chat deliver failed: {res.get('status')}"
+    _record_error(conn, [], err, now, commit=True)
+    return {"ok": False, "error": str(err)[:300], "delivery_id": delivery_id}

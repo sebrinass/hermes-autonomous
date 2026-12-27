@@ -9,6 +9,7 @@ except ImportError:
 
 class TestGatesSend(TestEnv):
     def test_night_silence_cooling_and_30m_slot(self):
+        self.update_settings(chat_jitter_minutes=0, chat_min_gap_minutes=0)
         fid1 = self.add_via_apply(why="utility", contract="notice", subject="提醒A", revisit_at="now")
         fid2 = self.add_via_apply(why="care", contract="echo", subject="提醒B", revisit_at="now")
 
@@ -47,7 +48,7 @@ class TestGatesSend(TestEnv):
         self.assertEqual(len(self.bot_deliver_calls()), 2)
 
     def test_share_daily_cap(self):
-        self.update_settings(share_daily_max=1)
+        self.update_settings(share_daily_max=1, chat_jitter_minutes=0, chat_min_gap_minutes=0)
         s1_id = self.add_via_apply(why="share", contract="notice", subject="分享1", revisit_at="now")
         s2_id = self.add_via_apply(why="share", contract="notice", subject="分享2", revisit_at="now")
         self.assertTrue(self.inproc_send(s1_id, "第一个分享")["ok"])

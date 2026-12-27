@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file. This project follows semantic versioning and is licensed under the MIT License.
 
+## [1.2.0]
+
+- **Daily chat cadence budget**: non-business proactive sends/pings are capped at `daily_chat_max` (2, clamped 0–2) with a `chat_min_gap_minutes` (90) minimum gap. `utility` items and cron reminder echoes (`origin=cron`) are exempt; `care`/`curiosity`/`share`/pings are charged. `send` refuses over-budget sends with `daily_budget` / `chat_gap`; `digest` exposes `chat_budget` and defers due charged items instead of dropping them.
+- **Pure-chat pings**: `send --ping --text "..."` sends a no-item chat ping through `Bot Chat`; digest offers deterministic 0–2 daily ping windows (`digest.ping`, `chat_ping_idle_hours` = 6h idle) and `usage.ping_example`; queued/ambiguous/silent/failure paths reconcile through `pending_receipts` without creating follow-up rows.
+- **Interest roulette & outing pool**: `interests` setting plus `/followups interests list|add|remove|reset`; digest walk windows include deterministic `focus` from the interest pool, recent shares and weekly caps. `share` expires in 2 days, `share_weekly_caps` defaults to repo 1 / video 2 per 7 days, and `outing_pool_max` (6) evicts the oldest active `origin=outing` items with `outcome=evicted`.
+- **Natural chat tone**: `compose_notice` and `compose_ping` now ask the main session to speak in its own casual voice (1–2 sentences, do not dump all details up front, expand only when asked) with optional short tone hints.
+- **Slow mood v1.2**: mood is auto-computed from real interaction (complaints, send errors, replies within 4h), uses `good`/`normal`/`low` with a 12-hour minimum dwell and a 24-hour signal window, exposes `tone_hint`, and ignores any model-supplied `mood` field in `apply`.
+- **Config & CLI**: new settings `daily_chat_max`, `chat_min_gap_minutes`, `chat_jitter_minutes`, `chat_ping`, `chat_ping_idle_hours`, `interests`, `outing_pool_max`, `share_weekly_caps`; new `setup` flags (`--interests`, `--daily-chat-max`, `--chat-ping/--no-chat-ping`, `--outing-pool-max`, `--chat-min-gap-minutes`, `--chat-jitter-minutes`, `--chat-ping-idle-hours`) and `interests` CLI/command. Schema migration adds `origin` and `share_kind` columns and backfills historical cron rows.
+
 ## [1.1.0]
 
 - **Main-session consolidation**: default delivery is now canonical `Bot Chat` (`deliver_via: "bot_chat"`) through `bots.live_delivery` with `presentation="notice"`, storing the assistant's real settled reply. Direct `hermes send` remains available via explicit `deliver_via: "push"`.

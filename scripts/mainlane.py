@@ -127,6 +127,18 @@ def query_delivery(delivery_id):
     return r if isinstance(r, dict) else None
 
 
+def _mood_line(mood_view):
+    mv = mood_view if isinstance(mood_view, dict) else None
+    band = mv.get("band") if mv else (mood_view if isinstance(mood_view, str) else None)
+    if band == "high":
+        tip = (mv or {}).get("tone_hint") if mv else None
+        return "（心情提示：" + (tip or "心情不错：语气松快一点、可以有精神些，但别浮夸。") + "）"
+    if band == "low":
+        tip = (mv or {}).get("tone_hint") if mv else None
+        return "（心情提示：" + (tip or "有点蔫：句子短一点、平实一点，正事照样说清楚。") + "）"
+    return None
+
+
 def compose_notice(items_rows, intent_text, mood_view=None, owner_name="主人") -> str:
     subjects = []
     for r in items_rows or []:
@@ -136,23 +148,31 @@ def compose_notice(items_rows, intent_text, mood_view=None, owner_name="主人")
         if len(subjects) >= 2:
             break
     subj_text = "；".join(subjects) or "后台留意的事"
-    mood_line = None
-    mv = mood_view if isinstance(mood_view, dict) else None
-    band = mv.get("band") if mv else (mood_view if isinstance(mood_view, str) else None)
-    if band == "high":
-        mood_line = "（语气提示：你此刻心情不错，语气可以轻快些）"
-    elif band == "low":
-        mood_line = "（语气提示：你此刻有点蔫，说话简短平实些）"
     who = str(owner_name or "主人")
     lines = [
         f"[后台留意递话 · 这是系统内部消息，不是{who}发的]",
-        f"请用你自己的口吻、结合你们现在的聊天上下文，把下面这件事自然地跟{who}说（1~3 句口语，别像念稿，别解释“后台/插件/纸条/系统”）：",
-        f"- 涉及事项：{subj_text[:200]}",
-        f"- 你想说的要点/素材：{str(intent_text).strip()[:1500]}",
+        f"用你自己的口吻，像平时聊天那样顺口跟{who}说 1~2 句（最多 3 句）。下面只是个念头和要点，不是让你念稿（别念稿）：用你自己的说法和态度，可以带点反应、吐槽或好奇，也可以反问一句；**别全倒：别把细节一口气全倒出来，{who}问了你再展开**；不要解释“后台/插件/纸条/系统”。",
+        f"- 由头：{subj_text[:200]}",
+        f"- 想说的点：{str(intent_text).strip()[:1200]}",
     ]
+    mood_line = _mood_line(mood_view)
     if mood_line:
         lines.append(mood_line)
-    lines.append(f"如果主会话最近其实已经聊过/问过这件事，或者此刻特别不合适说，可以只回 [SILENT]；正常说完直接跟{who}说话即可，不要解释这条提示。")
+    lines.append(f"如果你们最近刚聊过、或此刻不合适，只回 [SILENT]；正常说完直接对{who}说，不要解释这条提示。")
+    return "\n".join(lines)
+
+
+def compose_ping(intent_text, mood_view=None, owner_name="主人") -> str:
+    who = str(owner_name or "主人")
+    lines = [
+        f"[后台留意递话 · 纯闲聊，不是{who}发来的]",
+        f"没有具体事情，就是好久没聊了，用你自己的口吻随口跟{who}搭句话（1~2 句，别硬找话题、别像打卡、别追问‘在干嘛’式查岗；可以是你自己刚想到/刚在忙的事、或者单纯想起来聊一句）；不要解释这条提示。",
+        f"- 想说的点：{str(intent_text).strip()[:1200]}",
+    ]
+    mood_line = _mood_line(mood_view)
+    if mood_line:
+        lines.append(mood_line)
+    lines.append("不想说就只回 [SILENT]。")
     return "\n".join(lines)
 
 

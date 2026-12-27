@@ -154,6 +154,37 @@ def count_new_owner_messages(settings, watermark: float, now: float) -> int:
     return len(rows)
 
 
+def last_owner_message_ts(settings, now: float) -> float:
+    """最近一条非 cron/非系统的主人 user 消息时间戳（只读 state.db，失败返回 0）。"""
+    c = _ro_conn(state_db_path())
+    if c is None:
+        return 0.0
+    try:
+        sessions = _allowed_sessions(c, settings)
+        if not sessions:
+            return 0.0
+        sids = list(sessions.keys())
+        ph = ",".join("?" for _ in sids)
+        rows = c.execute(
+            f"SELECT content, timestamp FROM messages WHERE role='user' AND timestamp <= ? "
+            f"AND session_id IN ({ph}) ORDER BY timestamp DESC, id DESC LIMIT 1000",
+            (float(now), *sids)).fetchall()
+        for r in rows:
+            if not r["content"]:
+                continue
+            raw = str(r["content"]).strip()
+            if not raw:
+                continue
+            _, text = clean_user_text(raw)
+            if text:
+                return float(r["timestamp"])
+        return 0.0
+    except sqlite3.Error:
+        return 0.0
+    finally:
+        c.close()
+
+
 def known_owner_user_ids(settings=None) -> set:
     s = settings or load_settings()
     c = _ro_conn(state_db_path())

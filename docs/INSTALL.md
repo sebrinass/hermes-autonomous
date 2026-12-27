@@ -18,7 +18,7 @@ This guide covers deploying `hermes-autonomous` on a standard Hermes Agent insta
    git clone <repo-url> ~/.hermes/plugins/hermes-autonomous
    ```
 
-   You may also install it with `hermes plugins install <repo-url>` and enable it in Hermes configuration. Enabling loads `plugin.yaml` (`name: hermes-autonomous`, `version: "1.1.0"`), registers `/followups`, and exposes `stay_silent`.
+   You may also install it with `hermes plugins install <repo-url>` and enable it in Hermes configuration. Enabling loads `plugin.yaml` (`name: hermes-autonomous`, `version: "1.2.0"`), registers `/followups`, and exposes `stay_silent`.
 
 2. Copy the two cron wrapper scripts into Hermes' script directory:
 
@@ -81,13 +81,17 @@ Edit `$HERMES_HOME/plugin-data/hermes-autonomous/settings.json`, or use `scripts
 
 - Names: `assistant_name` (default `"助手"`) and `owner_name` (default `"主人"`). They replace `{{ASSISTANT_NAME}}` and `{{OWNER_NAME}}` in `prompts/review.md` when `followup-digest.py` builds the cron prompt, and `owner_name` also appears in the `Bot Chat` delivery notice. No personal nickname is hardcoded.
 - Delivery: `deliver_via` is `"bot_chat"` by default. For legacy `hermes send` delivery use `setup --deliver-via push --dm-target push` (or another channel target). `dm_target: "push"` by itself does not switch away from `bot_chat`.
-- Optional switches: `mood` and `outing` default to `false`. Enable them with `setup --mood --outing` (or disable with `--no-mood --no-outing`).
+- Optional switches: `mood` and `outing` default to `false`. Enable them with `setup --mood --outing` (or disable with `--no-mood --no-outing`). Mood is auto-computed from real interaction (`good`/`normal`/`low`, 12h minimum dwell, 24h signal window); `apply` ignores any model-supplied `mood` field.
+- Cadence budget: `daily_chat_max` (`2`, clamped `0..2`) caps daily non-business sends/pings; `chat_min_gap_minutes` (`90`) sets the minimum gap between charged sends; `chat_jitter_minutes` (`45`) adds deterministic jitter to charged follow-up times. `utility` items and cron reminder echoes (`origin=cron`) are exempt. Use `setup --daily-chat-max`, `--chat-min-gap-minutes`, `--chat-jitter-minutes`.
+- Pure-chat pings: `chat_ping` (`true`), `chat_ping_idle_hours` (`6`); toggle with `setup --chat-ping/--no-chat-ping`, `--chat-ping-idle-hours`; send via `followups.py send --ping --text "..."` only when `digest.ping.go` is true.
+- Interests & outing pool: `interests` (default `["天文与航天","科技与数码新闻","游戏与二次元","音乐与乐器","摄影与影像","生活见闻与冷知识"]`, max 20; `setup --interests "a,b,c"` or `/followups interests list|add|remove|reset`), `outing_pool_max` (`6`, `setup --outing-pool-max`), `share_weekly_caps` (`{"repo": 1, "video": 2}` per 7 days). `share` items now expire after 2 days; walk items use `origin=outing` and `share_kind`, and the oldest active walk item is evicted (`outcome=evicted`) when the pool is full.
 - Windows, caps, and owner ids: `quiet_hours` (`"23:00-08:00"`), `cooldown_minutes` (`25`), `capture_interval_minutes` (`45`), `share_daily_max` (`2`), `owner_ids` (`[]`), `strict_owner_ids` (`false`), `timezone`.
+- Migration from 1.1.x: `followups.db` is upgraded in place with `origin` and `share_kind` columns; historical rows with `source='cron'` or `source_ref LIKE 'cronfire:%'` are backfilled to `origin='cron'` (others `chat`), no rows are deleted; absent settings fall back to the new defaults. See `CHANGELOG.md`.
 
 ## 6. Verify operation
 
-- `/followups doctor` and `/followups list` from an owner session.
-- `python3 ~/.hermes/plugins/hermes-autonomous/scripts/followups.py digest` should emit one JSON object.
+- `/followups doctor`, `/followups list`, and `/followups interests list` from an owner session.
+- `python3 ~/.hermes/plugins/hermes-autonomous/scripts/followups.py digest` should emit one JSON object (including `chat_budget`, `ping`, and `outing` when enabled).
 - `followup-wake.py` should print either `quiet` or `work <16-hex-fp> b<bucket>` and never modify `followups.db` bytes.
 - On a real reminder fire, confirm `send` delivers into canonical `Bot Chat` and `apply` advances watermarks and marks fires seen.
 
@@ -97,7 +101,7 @@ Edit `$HERMES_HOME/plugin-data/hermes-autonomous/settings.json`, or use `scripts
 2. **Switch delivery or code back**:
    - To revert only delivery to direct push while keeping this code: set `"deliver_via": "push"` and a valid `dm_target` in `settings.json`.
    - To revert code fully: restore your backed-up plugin directory to `~/.hermes/plugins/hermes-autonomous/`, restore backed-up `followup-digest.py` and `followup-wake.py` into `~/.hermes/scripts/`, and restore `settings.json` from `$HERMES_HOME/plugin-data/hermes-autonomous/`.
-3. **Database compatibility**: migrations only add columns/defaults and do not drop legacy columns. If rolling back to much older code and seeing schema issues, restore the pre-upgrade `followups.db` snapshot (including WAL/SHM files if present).
+3. **Database compatibility**: migrations only add columns/defaults (`origin`, `share_kind`) and do not drop legacy columns; historical rows are backfilled to `origin=cron` where `source='cron'` or `source_ref LIKE 'cronfire:%'`, others stay `chat`. If rolling back to much older code and seeing schema issues, restore the pre-upgrade `followups.db` snapshot (including WAL/SHM files if present).
 4. Re-run `followups.py doctor` and `list` to confirm normal operation.
 
 ## 8. Running tests offline

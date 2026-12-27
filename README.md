@@ -8,8 +8,9 @@ Licensed under the MIT License (see `LICENSE`). Originally inspired by and forke
 
 - **Multi-channel intake → unified `Bot Chat` delivery**: strips gateway/OOB wrappers from WeChat/QQ/local DM messages, deduplicates mirrored text, and delivers intent notes to the canonical main session via `bots.live_delivery` (FIFO, deduplicated by `delivery_id`, receipt reconciliation). Optional `deliver_via="push"` falls back to `hermes send`.
 - **Reminder echo follow-ups capped at 1 check-in with reply auto-close**: cron reminder fires become `echo` items that start with `sends=1` and get at most one plugin follow-up (`max_checks` auto-close); owner replies close via `accepted`. Plugin echo echoes (`botchat:` receipts) are protected from false `already_covered` self-closure.
-- **Optional mood switch affecting tone & walk interest only**: `mood` is off by default. When enabled, it only nudges tone hints and walk interest—never blocks `utility`/`echo` business and never exposes numeric scores to the owner.
-- **Spontaneous probabilistic read-only walks with share now or in 1–2 days**: `outing` is off by default. Deterministic salted day plans open non-check-in windows; read-only web exploration brings back at most one real finding, shared once (`notice`) immediately or in 1–2 days, with 3-day expiry and a daily share cap.
+- **Optional mood switch (slow, auto-computed)**: `mood` is off by default. When enabled, `good`/`normal`/`low` states are derived from real interaction (complaints, send errors, owner replies within 4 hours), persist with a 12-hour minimum dwell and 24-hour signal window, only nudge tone hints—never block `utility`/`echo` business, never expose numeric scores, and ignore model-supplied `mood` fields in `apply`.
+- **Spontaneous probabilistic read-only walks with interest roulette and a bounded outing pool**: `outing` is off by default. Deterministic salted day plans open non-check-in windows; digest adds a deterministic `focus` drawn from the long-term `interests` pool, recent shares, and weekly caps. Read-only web exploration brings back at most one real finding (`origin=outing`, `share_kind`), shared once (`notice`) immediately or in 1–2 days, with 2-day expiry, `share_weekly_caps` (repo 1 / video 2 per 7 days) and an `outing_pool_max` (6) active pool that evicts the oldest walk items (`outcome=evicted`).
+- **Daily cadence budget & pure-chat pings**: non-business sends (`care`, `curiosity`, `share`, pings) are capped by `daily_chat_max` (2, 0–2) with a `chat_min_gap_minutes` (90) gap; `utility` items and cron reminder echoes (`origin=cron`) are exempt. `digest.chat_budget` reports the budget and due charged items are deferred rather than dropped. When idle and within a deterministic daily window (`digest.ping`), `send --ping --text "..."` can deliver a short chat ping without creating a follow-up item.
 
 ## Architecture
 
@@ -91,22 +92,38 @@ Settings live in `$HERMES_HOME/plugin-data/hermes-autonomous/settings.json` (def
 - `quiet_hours` (`"23:00-08:00"`): night window with zero proactive sends/wakes.
 - `cooldown_minutes` (`25`): minimum minutes between successful sends.
 - `capture_interval_minutes` (`45`): minimum interval before new chat messages alone trigger capture wake.
-- `share_daily_max` (`2`): maximum `share` items delivered per day.
+- `share_daily_max` (`2`): maximum `share` items delivered per day (in addition to the weekly caps below).
+- `daily_chat_max` (`2`, clamped `0..2`): daily cap for non-business proactive sends/pings (upper bound only; 0 is fine). `utility` and `origin=cron` items are exempt.
+- `chat_min_gap_minutes` (`90`): minimum minutes between two charged (budget-counted) proactive sends/pings.
+- `chat_jitter_minutes` (`45`): deterministic per-item jitter (seconds-level) added to newly added or rescheduled charged follow-up times.
+- `chat_ping` (`True`): allow no-item pure-chat pings; `chat_ping_idle_hours` (`6`) requires no two-way activity for that many hours before a ping window opens.
+- `interests` (`["天文与航天","科技与数码新闻","游戏与二次元","音乐与乐器","摄影与影像","生活见闻与冷知识"]`): long-term interest pool (max 20); accepts a list or comma/顿号 separated string. Used for deterministic walk `focus` selection.
+- `outing_pool_max` (`6`): max active `origin=outing` items; older ones are closed with `outcome=evicted` when a new walk item is added.
+- `share_weekly_caps` (`{"repo": 1, "video": 2}`): per-`share_kind` 7-day creation caps for `share` items; over-cap adds are skipped with `reason=weekly_cap`.
 - `outing_max_per_day` (`3`): upper bound for planned walk windows per day (actual count is 0..max_per).
 - `outing_min_gap_hours` (`4`): minimum hours between consumed walk windows.
 - `cron_lookback_hours` (`24`): lookback window for cron sessions; unhandled fires still expire after 6 hours.
-- `outing_salt` (`""`): salt for deterministic walk plans; `setup` generates a random hex salt when empty.
+- `outing_salt` (`""`): salt for deterministic walk/ping plans; `setup` generates a random hex salt when empty.
 
-Set names either by editing `settings.json` or with `setup --assistant-name <name> --owner-name <name>`. `followup-digest.py` reads `settings.json` read-only and substitutes both placeholders before printing review rules; missing or malformed settings silently fall back to `助手` / `主人`.
+Set names either by editing `settings.json` or with `setup --assistant-name <name> --owner-name <name>` (plus `--interests "a,b,c"`, `--daily-chat-max`, `--chat-ping/--no-chat-ping`, `--outing-pool-max`, `--chat-min-gap-minutes`, `--chat-jitter-minutes`, `--chat-ping-idle-hours`). `followup-digest.py` reads `settings.json` read-only and substitutes both placeholders before printing review rules; missing or malformed settings silently fall back to `助手` / `主人`.
+
+## Migration from 1.1.x
+
+- Existing `followups.db` is upgraded in place: `origin` (default `chat`) and `share_kind` columns are added; historical rows with `source='cron'` or `source_ref LIKE 'cronfire:%'` are backfilled to `origin='cron'`, others stay `chat`. No rows are deleted.
+- `share` default expiry becomes 2 days (existing rows keep their stored `expires_at`).
+- New settings fall back to defaults when absent, so existing `settings.json` files continue to work.
 
 ## Usage
 
-- Slash command (owner only): `/followups` or `/followups list [--all] | log | doctor | close <id...> | pause [2h] | resume`.
+- Slash command (owner only): `/followups` or `/followups list [--all] | log | doctor | close <id...> | pause [2h] | resume | interests [list | add <text...> | remove <text...> | reset]`.
 - Model tool: `stay_silent` (`{"for": "30m"}` by default, optional `until` and `reason`).
 - CLI (`scripts/followups.py`):
-  - `setup` — write `settings.json` and generate `outing_salt` (`--mood`, `--outing`, `--deliver-via`, `--assistant-name`, `--owner-name`, etc.).
+  - `setup` — write `settings.json` and generate `outing_salt` (`--mood`, `--outing`, `--deliver-via`, `--assistant-name`, `--owner-name`, `--interests`, `--daily-chat-max`, `--chat-ping/--no-chat-ping`, `--outing-pool-max`, `--chat-min-gap-minutes`, `--chat-jitter-minutes`, `--chat-ping-idle-hours`, etc.).
+  - `interests list | add <text...> | remove <text...> | reset` — inspect or edit the interest pool (exact then unique substring removal; empty text errors; resets to defaults).
+  - `send --ids <ids> --text "..."` — deliver follow-up intents (`--next`, `--text-file`); charged sends pass the daily budget/gap gate.
+  - `send --ping --text "..."` — deliver a no-item pure-chat ping (`--ping` takes no `--ids`; requires `chat_ping` and the same budget/gap gate).
   - `list` / `log` — inspect active/all board items and recent sends/closes/errors.
-  - `doctor` — check `state.db` tables, `deliver_via`, and `bot_chat_bridge_available` (emits a soft `hint` to use `push` if the bridge is missing, without failing `ok`).
+  - `doctor` — check `state.db` tables, `deliver_via`, `bot_chat_bridge_available`, and new settings summaries (`interests`, `daily_chat_max`, `chat_ping`) (emits a soft `hint` to use `push` if the bridge is missing, without failing `ok`).
   - `silence` (`--for 2h` / `--until ...` / `--owner-resume`) — temporary silence.
   - `close <ids...>` / `cleanup` (`--older-than 3d`) — close items or clean old `curiosity` items.
   - `digest` / `apply` / `send` — used by the cron review loop.
@@ -115,7 +132,7 @@ Set names either by editing `settings.json` or with `setup --assistant-name <nam
 
 - `state.db` is opened strictly read-only (`mode=ro` + `PRAGMA query_only=ON`); `wake.py` is 100% read-only on `followups.db` bytes.
 - Follow-up board data is stored in a local SQLite database (`followups.db`) under your Hermes data directory; nothing is uploaded by the plugin itself.
-- Quiet hours and silence windows produce zero proactive deliveries; `share` is capped daily and `echo` is capped at one plugin follow-up for cron reminders.
+- Quiet hours and silence windows produce zero proactive deliveries; non-business sends/pings are capped daily with a minimum gap, `share` is additionally capped daily and weekly, the outing pool is bounded and evicts the oldest items, and `echo` is capped at one plugin follow-up for cron reminders.
 - `apply` isolates malformed items into `skipped` instead of aborting the batch, and closes never mute whole categories long-term (no `muted_whys`, no diary subsystem, no `update_url`).
 
 ## Uninstall / rollback

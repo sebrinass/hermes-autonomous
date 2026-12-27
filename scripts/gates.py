@@ -84,6 +84,19 @@ def held_reason(due: bool, why: str, global_reason, settings, share_used: int):
     return False, None
 
 
+def is_charged(row) -> bool:
+    """非正事（share/care/curiosity/ping）计入每日预算；utility 与 origin=cron 豁免。"""
+    try:
+        why = row["why"]
+    except (KeyError, IndexError, TypeError):
+        why = None
+    try:
+        origin = row["origin"] or "chat"
+    except (KeyError, IndexError, TypeError):
+        origin = "chat"
+    return not (why == "utility" or origin == "cron")
+
+
 def sendable_due_rows(conn, settings, now: float) -> list:
     rows = [r for r in conn.execute("SELECT * FROM followups WHERE status='active' ORDER BY id").fetchall() if item_due(r, now)]
     share_used = daily_counts(conn, settings, now)["share_sent_today"]

@@ -14,7 +14,8 @@ from board import (connect, kv_get, kv_set, load_settings, now_ts, parse_time_sp
 from gates import is_silenced  # noqa: E402
 from intake import known_owner_user_ids  # noqa: E402
 from review import apply_payload, build_digest  # noqa: E402
-from sender import hermes_command, send_items  # noqa: E402
+from sender import hermes_command, send_items, send_ping  # noqa: E402
+from views import render_list as _list, render_log as _log  # noqa: E402
 
 
 def _emit(obj) -> None:
@@ -36,6 +37,18 @@ def _setup(args, settings: dict, now: float) -> int:
             settings[key] = v
     if args.owner_ids is not None:
         settings["owner_ids"] = [x.strip() for x in args.owner_ids.split(",") if x.strip()]
+    if args.interests is not None:
+        settings["interests"] = board.interests_list({"interests": args.interests})
+    if args.daily_chat_max is not None:
+        settings["daily_chat_max"] = board.int_setting({"daily_chat_max": args.daily_chat_max}, "daily_chat_max", 2, 0, 2)
+    if args.chat_ping is not None:
+        settings["chat_ping"] = bool(args.chat_ping)
+    if args.outing_pool_max is not None:
+        settings["outing_pool_max"] = board.int_setting({"outing_pool_max": args.outing_pool_max}, "outing_pool_max", 6, 1, 100)
+    for key, lo, hi in (("chat_min_gap_minutes", 0.0, 1440.0), ("chat_jitter_minutes", 0.0, 1440.0), ("chat_ping_idle_hours", 0.0, 168.0)):
+        v = getattr(args, key)
+        if v is not None:
+            settings[key] = max(lo, min(hi, float(v)))
     if not settings.get("outing_salt"):
         import uuid
         settings["outing_salt"] = uuid.uuid4().hex
@@ -46,42 +59,36 @@ def _setup(args, settings: dict, now: float) -> int:
     return 0
 
 
-def _log(settings, now, n: int) -> str:
-    conn = connect()
-    total = conn.execute("SELECT COUNT(*) FROM events WHERE kind='send'").fetchone()[0]
-    lines = [f"累计已发出主动 DM：{total} 条（最近 {n} 条明细如下）"]
-    rows = conn.execute("SELECT ts, detail FROM events WHERE kind='send' ORDER BY id DESC LIMIT ?", (n,)).fetchall()
-    if not rows:
-        lines.append("（还没有真实发送记录）")
-    for r in reversed(rows):
-        try:
-            d = json.loads(r["detail"])
-            lines.append(f"- {to_iso(r['ts'], settings)} ids={d.get('ids')} 文本：{d.get('text')}")
-        except Exception:
-            pass
-    closes = conn.execute("SELECT ts, kind, detail FROM events WHERE kind IN ('close','auto_snooze') ORDER BY id DESC LIMIT ?", (max(5, n // 2),)).fetchall()
-    if closes:
-        lines.append("最近关闭/自动推迟：")
-        for r in reversed(closes):
-            lines.append(f"- {to_iso(r['ts'], settings)} [{r['kind']}] {r['detail']}")
-    errs = conn.execute("SELECT ts, ids, error FROM send_errors ORDER BY id DESC LIMIT 5").fetchall()
-    if errs:
-        lines.append("最近发送失败：")
-        for r in reversed(errs):
-            lines.append(f"- {to_iso(r['ts'], settings)} ids={r['ids']} {r['error']}")
-    conn.close()
-    return "\n".join(lines)
-
-
-def _list(settings, now, show_all: bool) -> str:
-    conn = connect()
-    q = "SELECT * FROM followups" + ("" if show_all else " WHERE status='active'") + " ORDER BY CASE WHEN status='active' THEN 0 ELSE 1 END, revisit_at, id"
-    rows = conn.execute(q).fetchall()
-    out = [f"{'全部' if show_all else '活跃'}条目 {len(rows)} 条："]
-    for r in rows:
-        out.append(f"#{r['id']} [{r['status']}/{r['why']}/{r['contract']}] 下次 {to_iso(r['revisit_at'], settings)} 已发 {r['sends'] or 0} 次 outcome={r['outcome'] or '-'} | {r['subject']}")
-    conn.close()
-    return "\n".join(out)
+def _interests(args, settings: dict) -> int:
+    cur = board.interests_list(settings)
+    action = args.action
+    if action == "reset":
+        cur = list(board.DEFAULT_INTERESTS)
+    elif action in ("add", "remove"):
+        text = " ".join(args.text).strip()
+        if not text:
+            _emit({"ok": False, "error": "empty interest text", "interests": cur})
+            return 1
+        if action == "add":
+            if text not in cur:
+                cur.append(text)
+            cur = cur[:20]
+        elif text in cur:
+            cur.remove(text)
+        else:
+            matches = [x for x in cur if text in x]
+            if len(matches) == 1:
+                cur.remove(matches[0])
+            else:
+                _emit({"ok": False, "error": "not found", "interests": cur})
+                return 1
+    elif action != "list":
+        _emit({"ok": False, "error": "unknown interests action", "interests": cur})
+        return 1
+    settings["interests"] = cur
+    save_settings(settings)
+    _emit({"ok": True, "interests": cur})
+    return 0
 
 
 def _doctor(settings) -> dict:
@@ -111,6 +118,9 @@ def _doctor(settings) -> dict:
         "jobs_json_exists": jpath.is_file(),
         "hermes_bin": hbin, "hermes_found": bool(hbin and (os.path.isfile(hbin) or shutil.which(hbin))),
         "switches": {k: settings.get(k) for k in ("mood", "outing", "multi_channel", "reminder_echo")},
+        "interests": len(board.interests_list(settings)),
+        "daily_chat_max": board.int_setting(settings, "daily_chat_max", 2, 0, 2),
+        "chat_ping": bool(settings.get("chat_ping", True)),
     }
     ok = bool(tables_ok and (dv == "bot_chat" or checks["dm_target"]))
     out = {"ok": ok, "deliver_via": dv, "checks": checks}
@@ -127,7 +137,8 @@ def build_parser() -> argparse.ArgumentParser:
     a = sub.add_parser("apply")
     a.add_argument("--file", default="-")
     s = sub.add_parser("send")
-    s.add_argument("--ids", required=True)
+    s.add_argument("--ids", default=None)
+    s.add_argument("--ping", action="store_true")
     s.add_argument("--text", default=None)
     s.add_argument("--text-file", default=None)
     s.add_argument("--next", dest="next_arg", default=None)
@@ -138,6 +149,13 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--owner-ids")
     st.add_argument("--assistant-name")
     st.add_argument("--owner-name")
+    st.add_argument("--interests")
+    st.add_argument("--daily-chat-max", dest="daily_chat_max", type=int)
+    st.add_argument("--chat-ping", dest="chat_ping", action=argparse.BooleanOptionalAction, default=None)
+    st.add_argument("--outing-pool-max", dest="outing_pool_max", type=int)
+    st.add_argument("--chat-min-gap-minutes", dest="chat_min_gap_minutes", type=float)
+    st.add_argument("--chat-jitter-minutes", dest="chat_jitter_minutes", type=float)
+    st.add_argument("--chat-ping-idle-hours", dest="chat_ping_idle_hours", type=float)
     for flag in ("mood", "outing", "multi_channel", "reminder_echo"):
         st.add_argument(f"--{flag.replace('_', '-')}", dest=flag, action=argparse.BooleanOptionalAction, default=None)
     st.add_argument("--share-daily-max", type=int)
@@ -160,6 +178,9 @@ def build_parser() -> argparse.ArgumentParser:
     ls = sub.add_parser("list")
     ls.add_argument("--all", action="store_true")
     sub.add_parser("doctor")
+    ip = sub.add_parser("interests")
+    ip.add_argument("action", nargs="?", default="list", choices=("list", "add", "remove", "reset"))
+    ip.add_argument("text", nargs="*")
     cl = sub.add_parser("cleanup")
     cl.add_argument("--older-than", default="3d")
     return p
@@ -198,6 +219,9 @@ def main(argv=None) -> int:
         _emit(res)
         return 0
     if args.cmd == "send":
+        if args.ping and args.ids:
+            _emit({"ok": False, "error": "invalid args: --ping takes no --ids"})
+            return 2
         text = args.text
         if args.text_file:
             text = Path(args.text_file).read_text(encoding="utf-8")
@@ -205,11 +229,16 @@ def main(argv=None) -> int:
             text = sys.stdin.read()
         conn = connect()
         try:
-            res = send_items(conn, settings, args.ids, text or "", next_arg=args.next_arg, now=now)
+            if args.ping:
+                res = send_ping(conn, settings, text or "", now)
+            else:
+                res = send_items(conn, settings, args.ids, text or "", next_arg=args.next_arg, now=now)
         finally:
             conn.close()
         _emit(res)
         return 0 if res.get("ok") else 1
+    if args.cmd == "interests":
+        return _interests(args, settings)
     if args.cmd == "setup":
         _setup(args, settings, now)
         return 0

@@ -84,7 +84,7 @@ class TestOuting(TestEnv):
         conn = self.followups_conn()
         row = conn.execute("SELECT * FROM followups WHERE id=?", (fid,)).fetchone()
         self.assertEqual(row["contract"], "notice")
-        self.assertAlmostEqual(row["expires_at"] - row["revisit_at"], 3 * 86400, delta=5)
+        self.assertAlmostEqual(row["expires_at"] - row["revisit_at"], 2 * 86400, delta=5)
         rev = row["revisit_at"]
 
         # 当天不到点：不在 due 里，不因它发出
