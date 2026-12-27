@@ -18,11 +18,14 @@ def wake_line(now: float | None = None) -> str:
     p = db_path()
     if not p.is_file():
         return "quiet"
+    conn = None
     try:
         conn = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA query_only = ON")
     except sqlite3.Error:
+        if conn is not None:
+            conn.close()
         return "quiet"
     try:
         settings = load_settings()
@@ -40,7 +43,18 @@ def wake_line(now: float | None = None) -> str:
                 allowed = [r for r in rows if (not is_charged(r)) or gate_ok]
                 if allowed:
                     materials.append(["due", [[r["id"], int(r["revisit_at"]), r["sends"]] for r in allowed]])
-        interval = float(settings.get("capture_interval_minutes") or 45) * 60
+                if not gate_ok:
+                    defer_ids = sorted(int(r["id"]) for r in rows if is_charged(r))
+                    if defer_ids:
+                        materials.append(["defer", defer_ids])
+            expired = sorted(int(r[0]) for r in conn.execute(
+                "SELECT id FROM followups WHERE status='active' AND expires_at IS NOT NULL AND expires_at < ?", (now,)).fetchall())
+            if expired:
+                materials.append(["expire", expired])
+        try:
+            interval = float(settings.get("capture_interval_minutes") or 45) * 60
+        except (TypeError, ValueError):
+            interval = 45 * 60
         last_digest = kv_float(conn, "last_digest_at", 0.0)
         wm = kv_float(conn, "watermark", now - 6 * 3600)
         if now - last_digest >= interval and count_new_owner_messages(settings, wm, now) >= 1:

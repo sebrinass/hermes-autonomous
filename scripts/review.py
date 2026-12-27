@@ -1,4 +1,5 @@
 """digest 组装与 apply 幂等容错执行（核心逻辑独立于薄 CLI 壳）。"""
+import bisect
 import hashlib
 import json
 from pathlib import Path
@@ -6,7 +7,7 @@ from pathlib import Path
 import cadence
 import mainlane
 import mood
-from applylane import norm_contract as _norm_contract, process_adds
+from applylane import norm_contract as _norm_contract, process_adds, weekly_block
 from board import (DEFAULT_INTERESTS, add_note, cleanup_expired, close_row, contract_max,
                    interests_list, kv_float, kv_get, kv_json, kv_set, log_event,
                    parse_time_spec, recent_notes, to_iso)
@@ -15,23 +16,6 @@ from intake import fetch_messages, find_cron_fires, owner_messages_between
 
 WHY_CHOICES = ("care", "utility", "curiosity", "share")
 DEFAULT_SALT = "hermes-autonomy-default-salt"
-
-
-def _weekly_block(conn, settings, wid, now) -> dict:
-    caps = settings.get("share_weekly_caps")
-    if not isinstance(caps, dict):
-        caps = {"repo": 1, "video": 2}
-
-    def _c(k, d):
-        try:
-            return max(0, int(caps.get(k, d)))
-        except (TypeError, ValueError):
-            return d
-    repo_max, video_max = _c("repo", 1), _c("video", 2)
-    since = now - 7 * 86400
-    repo_used = conn.execute("SELECT COUNT(*) FROM followups WHERE why='share' AND share_kind='repo' AND created_at>=?", (since,)).fetchone()[0]
-    video_used = conn.execute("SELECT COUNT(*) FROM followups WHERE why='share' AND share_kind='video' AND created_at>=?", (since,)).fetchone()[0]
-    return {"repo_used": repo_used, "repo_max": repo_max, "video_used": video_used, "video_max": video_max}
 
 
 def build_digest(conn, settings, now: float, hours=None) -> dict:
@@ -87,8 +71,17 @@ def build_digest(conn, settings, now: float, hours=None) -> dict:
     fire_json = [{"fire_id": c["fire_id"], "job_id": c.get("job_id"), "job_name": c["job_name"],
                   "delivered_at": to_iso(c["delivered_at"], settings), "text": c["text"]} for c in raw_fires]
 
-    mview = mood.evaluate(conn, settings, now,
-                          replied_fn=lambda s, e: bool(owner_messages_between(settings, s, e, limit=1)))
+    mts = []
+    if settings.get("mood"):
+        try:
+            mts = sorted(float(m["ts"]) for m in owner_messages_between(settings, now - 24 * 3600 - 1, now, limit=1000000))
+        except Exception:
+            mts = []
+
+    def _replied(s, e):
+        i = bisect.bisect_right(mts, s)
+        return i < len(mts) and mts[i] <= e
+    mview = mood.evaluate(conn, settings, now, replied_fn=_replied)
     wid = open_outing_window(conn, settings, now, consume=True)
     outing = None
     if wid:
@@ -102,7 +95,7 @@ def build_digest(conn, settings, now: float, hours=None) -> dict:
             "SELECT subject FROM followups WHERE why='share' AND (sent_at IS NOT NULL OR status='closed') "
             "AND subject IS NOT NULL ORDER BY COALESCE(sent_at, revisit_at, created_at) DESC, id DESC LIMIT 5").fetchall()]
         outing["recent"] = recent
-        outing["weekly"] = _weekly_block(conn, settings, wid, now)
+        outing["weekly"] = weekly_block(conn, settings, now)
     pwid = cadence.open_ping_window(conn, settings, now, consume=True)
     ping = {"go": True, "window_id": pwid} if pwid else None
 
@@ -126,7 +119,7 @@ def build_digest(conn, settings, now: float, hours=None) -> dict:
 
     cli = f'python3 "{(Path(__file__).resolve().parent / "followups.py").as_posix()}"'
     usage = {
-        "note": "命令直接照抄这里的完整字符串执行，禁止用 grep/sed/cat 查看插件源码查参数。text 参数填“要表达的要点/素材”（最终话术由主会话里的你本人组织）；执行命令只能用名为 terminal 的工具（不存在 shell 工具，禁止调用 shell）。非正事主动开口每天最多 2 条且两次间隔≥90 分钟，系统会硬拦截；预算可以不用完/0 条，正事（utility/系统提醒回音）照发。",
+        "note": "命令直接照抄这里的完整字符串执行，禁止用 grep/sed/cat 查看插件源码查参数。text 参数填“要表达的要点/素材”（最终话术由主会话里的你本人组织）；执行命令只能用名为 terminal 的工具（不存在 shell 工具，禁止调用 shell）。非正事主动开口每天最多 2 条且两次间隔≥90 分钟，系统会硬拦截；非正事未来排期会加 0~45 分钟确定性抖动（now 立即到期除外）；预算可以不用完/0 条，正事（utility/系统提醒回音）照发。",
         "send_example": f'{cli} send --ids 80 --next 4h --text "问他维生素吃了没，每天 1 粒；语气随口一问别催"',
         "ping_example": f'{cli} send --ping --text "好久没聊了，随口问问最近在忙啥"（仅 digest.ping.go 时可用，可选）',
         "apply_example": f"echo '{{\"decisions\":[{{\"id\":12,\"action\":\"close\",\"outcome\":\"accepted\"}}],\"add\":[],\"notes\":[]}}' | {cli} apply",
@@ -207,12 +200,11 @@ def apply_payload(conn, settings, data: dict, now: float) -> dict:
                 new_c = c_in.strip()
             if new_why == "share":
                 new_c = "notice"
-            changed_meta = (new_why != r["why"] or new_c != r["contract"])
             default_sec = 4 * 3600 if new_c == "echo" else 8 * 3600
-            if "next" in d or action == "silent" or not changed_meta:
-                nxt_val = nxt if "next" in d else ("4h" if action == "silent" else None)
+            if "next" in d or action == "silent":
+                nxt_val = nxt if "next" in d else "4h"
                 ts = parse_time_spec(nxt_val, now, default_sec, settings) or (now + default_sec)
-                if not (new_why == "utility" or (r["origin"] or "chat") == "cron"):
+                if not (new_why == "utility" or (r["origin"] or "chat") == "cron") and ts > now + 60:
                     ts = cadence.apply_jitter(ts, fid, settings, now)
                 conn.execute("UPDATE followups SET revisit_at=?, why=?, contract=? WHERE id=?", (ts, new_why, new_c, fid))
             else:

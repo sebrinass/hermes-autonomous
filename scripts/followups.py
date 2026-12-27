@@ -219,7 +219,7 @@ def main(argv=None) -> int:
         _emit(res)
         return 0
     if args.cmd == "send":
-        if args.ping and args.ids:
+        if args.ping and args.ids is not None:
             _emit({"ok": False, "error": "invalid args: --ping takes no --ids"})
             return 2
         text = args.text

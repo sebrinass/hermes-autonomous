@@ -15,8 +15,9 @@ CHAT_BUDGET_NOTE = "非正事主动开口上限；正事(utility/系统提醒回
 
 
 def _num(settings, key, default, lo, hi) -> float:
+    raw = (settings or {}).get(key, default)
     try:
-        v = float((settings or {}).get(key, default))
+        v = float(default if isinstance(raw, bool) else raw)
     except (TypeError, ValueError):
         v = float(default)
     return max(float(lo), min(float(hi), v))

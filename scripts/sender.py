@@ -4,7 +4,7 @@ import uuid
 
 import cadence
 import mainlane
-from board import (contract_max, deliver_via, delivery_timeout, kv_json, kv_set,
+from board import (contract_max, deliver_via, delivery_timeout, int_setting, kv_json, kv_set,
                    log_event, parse_time_spec)
 from gates import daily_counts, is_charged, send_block
 from pushlane import hermes_command, raw_send  # noqa: F401  (hermes_command re-exported for CLI/tests)
@@ -153,7 +153,8 @@ def _send_bot_chat(conn, settings, ids, rows, body, next_arg, now, charged=False
             conn.execute("UPDATE followups SET revisit_at=? WHERE id=? AND status='active'", (now + 1800, fid))
         err = res.get("error") or "bot_chat deliver uncertain"
         _record_error(conn, ids, f"ambiguous_deliver: {err}", now, commit=False)
-        _pending_save(conn, delivery_id, {"ids": ids, "ts": now, "state": "pending", "next_arg": next_arg, "counted": False})
+        _pending_save(conn, delivery_id, {"ids": ids, "ts": now, "state": "pending", "next_arg": next_arg,
+                                          "counted": False, "charged": bool(charged)})
         log_event(conn, "send_ambiguous", {"delivery_id": delivery_id, "ids": ids, "error": str(err)[:300],
                                            "charged": bool(charged)}, now)
         conn.commit()
@@ -236,7 +237,7 @@ def send_items(conn, settings, raw_ids, text, next_arg=None, now=None) -> dict:
         gate_ok, gate_reason = cadence.charge_gate(conn, settings, now)
         if not gate_ok:
             return {"ok": False, "refused": gate_reason, "error": f"blocked by {gate_reason}", "ids": ids}
-    max_share = int(settings.get("share_daily_max") or 0)
+    max_share = int_setting(settings, "share_daily_max", 2, 0, 100)
     n_share = sum(1 for r in rows.values() if r["why"] == "share")
     if n_share and daily_counts(conn, settings, now)["share_sent_today"] + n_share > max_share:
         return {"ok": False, "refused": "share_daily_cap", "error": "share daily cap reached", "ids": ids}

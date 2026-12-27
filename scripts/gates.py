@@ -4,7 +4,7 @@ import hashlib
 import json
 import random
 
-from board import contract_max, kv_get, kv_json, kv_set, silence_until, tzinfo
+from board import contract_max, int_setting, kv_get, kv_json, kv_set, silence_until, tzinfo
 
 
 def _hm(text: str) -> int:
@@ -79,7 +79,7 @@ def held_reason(due: bool, why: str, global_reason, settings, share_used: int):
         return False, None
     if global_reason:
         return True, global_reason
-    if why == "share" and share_used >= int(settings.get("share_daily_max") or 0):
+    if why == "share" and share_used >= int_setting(settings, "share_daily_max", 2, 0, 100):
         return True, "share_daily_cap"
     return False, None
 
@@ -100,7 +100,7 @@ def is_charged(row) -> bool:
 def sendable_due_rows(conn, settings, now: float) -> list:
     rows = [r for r in conn.execute("SELECT * FROM followups WHERE status='active' ORDER BY id").fetchall() if item_due(r, now)]
     share_used = daily_counts(conn, settings, now)["share_sent_today"]
-    return [r for r in rows if not (r["why"] == "share" and share_used >= int(settings.get("share_daily_max") or 0))]
+    return [r for r in rows if not (r["why"] == "share" and share_used >= int_setting(settings, "share_daily_max", 2, 0, 100))]
 
 
 def outing_day_plan(date_str: str, settings) -> list:

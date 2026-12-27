@@ -72,7 +72,7 @@ def _tz_by_name(name: str):
         fixed = {"Asia/Shanghai": 8, "Asia/Chongqing": 8, "UTC": 0, "Etc/UTC": 0}
         return dt.timezone(dt.timedelta(hours=fixed.get(name, 8)), name)
 def tzinfo(settings):
-    name = (settings or {}).get("timezone") or "Asia/Shanghai"
+    name = str((settings or {}).get("timezone") or "Asia/Shanghai")
     return _tz_by_name(name)
 def to_iso(ts, settings=None):
     if ts is None:
@@ -297,8 +297,9 @@ def set_silence(conn, until, reason="", source="model") -> None:
     kv_set(conn, "silence_reason", reason or "")
     kv_set(conn, "silence_source", source or "model")
 def int_setting(settings, key, default, lo, hi) -> int:
+    raw = (settings or {}).get(key, default)
     try:
-        v = int(float((settings or {}).get(key, default)))
+        v = int(float(default if isinstance(raw, bool) else raw))
     except (TypeError, ValueError):
         v = int(default)
     return max(int(lo), min(int(hi), v))
@@ -312,7 +313,7 @@ def interests_list(settings) -> list:
         parts = []
     out = []
     for x in parts:
-        t = str(x).strip()
+        t = "" if x is None or isinstance(x, (bool, list, tuple, dict, set)) else str(x).strip()
         if t and t not in out:
             out.append(t)
     return out[:20] if out else list(DEFAULT_INTERESTS)

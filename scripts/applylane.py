@@ -12,16 +12,33 @@ def norm_contract(why, c):
     return "echo" if c in ("reminder", "care") else "notice"
 
 
-def _weekly_caps(settings) -> dict:
-    caps = (settings or {}).get("share_weekly_caps")
-    return caps if isinstance(caps, dict) else {"repo": 1, "video": 2}
+_WEEKLY_DEFAULTS = {"repo": 1, "video": 2}
 
 
-def _cap_value(caps, kind):
-    try:
-        return max(0, int(caps.get(kind)))
-    except (TypeError, ValueError):
-        return None
+def weekly_caps(settings) -> dict:
+    """合并 share_weekly_caps 与默认值；脏值（非 dict/空/bool/None/非数值）回退默认，负值夹到 0。"""
+    raw = (settings or {}).get("share_weekly_caps")
+    out = dict(_WEEKLY_DEFAULTS)
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(v, bool) or v is None:
+                continue
+            try:
+                out[str(k)] = max(0, int(float(v)))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def weekly_block(conn, settings, now) -> dict:
+    caps = weekly_caps(settings)
+    since = now - 7 * 86400
+
+    def _used(kind):
+        return conn.execute("SELECT COUNT(*) FROM followups WHERE why='share' AND share_kind=? AND created_at>=?",
+                            (kind, since)).fetchone()[0]
+    return {"repo_used": _used("repo"), "repo_max": caps["repo"],
+            "video_used": _used("video"), "video_max": caps["video"]}
 
 
 def process_adds(conn, settings, raw_adds, now, skipped) -> tuple:
@@ -31,7 +48,7 @@ def process_adds(conn, settings, raw_adds, now, skipped) -> tuple:
         skipped.append({"where": "add", "error": "add must be a list"})
         adds = []
     cmap = kv_json(conn, "offered_cron_map", {}) or {}
-    caps = _weekly_caps(settings)
+    caps = weekly_caps(settings)
     for i, raw in enumerate(adds[:200]):
         try:
             if not isinstance(raw, dict):
@@ -61,14 +78,12 @@ def process_adds(conn, settings, raw_adds, now, skipped) -> tuple:
                     existing.append(r[0])
                     continue
             if why == "share" and share_kind in caps:
-                cap = _cap_value(caps, share_kind)
-                if cap is not None:
-                    used = conn.execute(
-                        "SELECT COUNT(*) FROM followups WHERE why='share' AND share_kind=? AND created_at>=?",
-                        (share_kind, now - 7 * 86400)).fetchone()[0]
-                    if used >= cap:
-                        skipped.append({"where": "add", "index": i, "reason": "weekly_cap", "kind": share_kind})
-                        continue
+                used = conn.execute(
+                    "SELECT COUNT(*) FROM followups WHERE why='share' AND share_kind=? AND created_at>=?",
+                    (share_kind, now - 7 * 86400)).fetchone()[0]
+                if used >= caps[share_kind]:
+                    skipped.append({"where": "add", "index": i, "reason": "weekly_cap", "kind": share_kind})
+                    continue
             rev_arg = raw.get("next") or raw.get("revisit_at")
             if fire_id:
                 revisit = parse_time_spec(rev_arg if rev_arg not in (None, "") else "+1h", now, 3600, settings)
@@ -86,7 +101,7 @@ def process_adds(conn, settings, raw_adds, now, skipped) -> tuple:
             sent_init = (float(fire_ts) if fire_ts else now) if fire_id else None
             key = str(raw["key"]) if raw.get("key") else None
             exempt = why == "utility" or origin == "cron"
-            if not exempt:
+            if not exempt and revisit > now + 60:
                 revisit = cadence.apply_jitter(revisit, key or source_ref or subject, settings, now)
             row = {
                 "key": key, "why": why, "contract": contract,

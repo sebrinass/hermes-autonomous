@@ -180,12 +180,13 @@ def _revert_items(conn, ids, now, silent=False) -> None:
     for fid in ids:
         r = conn.execute("SELECT status, sends, revisit_at FROM followups WHERE id=?", (fid,)).fetchone()
         if r and r["status"] == "active" and (r["sends"] or 0) > 0:
-            if silent:
-                rev = max(r["revisit_at"] or 0, now + 3600)
+            rev = max(r["revisit_at"] or 0, now + 3600) if silent else now + 1800
+            left = (r["sends"] or 0) - 1
+            if left <= 0:
+                conn.execute("UPDATE followups SET sends=0, revisit_at=?, sent_at=NULL, last_sent_at=NULL, "
+                             "sent_msg_id=NULL, sent_text=NULL WHERE id=?", (rev, fid))
             else:
-                rev = now + 1800
-            conn.execute("UPDATE followups SET sends=?, revisit_at=? WHERE id=?",
-                         ((r["sends"] or 0) - 1, rev, fid))
+                conn.execute("UPDATE followups SET sends=?, revisit_at=? WHERE id=?", (left, rev, fid))
 
 
 def _defer_items(conn, ids, now, seconds) -> None:
@@ -230,6 +231,16 @@ def _apply_settled_reply(conn, r, rec, ts, did, reply, now, settings) -> None:
     else:
         conn.execute("UPDATE followups SET sends=?, sent_at=?, last_sent_at=?, sent_msg_id=?, sent_text=?, revisit_at=? WHERE id=?",
                      (ns, ts, ts, mid, reply[:1200], rev, fid))
+
+
+def _has_send_event(conn, did) -> bool:
+    for (raw,) in conn.execute("SELECT detail FROM events WHERE kind='send' AND detail LIKE ?", (f'%"{did}"%',)).fetchall():
+        try:
+            if json.loads(raw or "{}").get("delivery_id") == did:
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def reconcile_pending(conn, settings, now) -> dict:
@@ -284,6 +295,17 @@ def reconcile_pending(conn, settings, now) -> dict:
                         _apply_settled_reply(conn, r, rec, ts, did, reply, now, settings)
                 rec.update({"state": "done", "result": "settled"})
                 stats["settled"] += 1
+                if not counted and not _has_send_event(conn, did):  # ambiguous 事后确认送达 -> 此时才计费
+                    whys = []
+                    if ids:
+                        q = "SELECT why FROM followups WHERE id IN (%s)" % ",".join("?" * len(ids))
+                        whys = [x[0] for x in conn.execute(q, ids).fetchall()]
+                    det = {"ids": ids, "whys": whys, "text": reply[:1200], "intent": "", "via": "bot_chat",
+                           "delivery_id": did, "message_id": f"botchat:{did}", "reconciled": True,
+                           "charged": bool(rec["charged"]) if "charged" in rec else bool(rec.get("ping"))}
+                    if rec.get("ping"):
+                        det["ping"] = True
+                    log_event(conn, "send", det, ts)
             else:
                 if counted:
                     _revert_items(conn, ids, now, silent=True)

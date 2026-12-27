@@ -68,7 +68,7 @@ python3 "<绝对路径>/scripts/followups.py" send --ids 80 --next 4h --text "�
   `{"decisions": [{"id": 12, "action": "silent", "next": "1h"}], "add": [], "notes": []}`
 
 ## 9. 聊天新事项、兴趣轮盘与自主出门（outing）
-- 聊天里新出现的约定/关心点：用 `add` 放进池子（同一件事可带稳定 `key` 或 `source_ref` 防重复建）。只记值得日后提的具体事，不要句句都建条目。`revisit_at` 可用 `now`、`+1h`、`+4h`、`+1d`、`+2d`。
+- 聊天里新出现的约定/关心点：用 `add` 放进池子（同一件事可带稳定 `key` 或 `source_ref` 防重复建）。只记值得日后提的具体事，不要句句都建条目。`revisit_at` 可用 `now`、`+1h`、`+4h`、`+1d`、`+2d`（`now` 立即到期不抖动；未来的非正事排期会加 0~45 分钟确定性抖动，预算/间隔挡住时系统会自动延后并抖动）。
 - 处理完新 `messages` 后 `apply` 会自动把 `watermark` 推到本轮 `next_watermark`。
 - `outing` 非空（`outing.go == true`）表示本轮有可出门窗口（窗口被 digest 给出后无论去不去都会消耗，不会因它反复叫醒）：
   - 按 `outing.focus` 方向逛（来自长期兴趣池）；可参考 `outing.recent` 避免重复旧闻。**来源轮换**：热榜 / RSS / 搜索 / 视频站等不要只盯一个来源；**不要默认搜 GitHub / AI agent 开源项目**。

@@ -218,10 +218,22 @@ class TestV12Cadence(TestEnv):
         self.assertAlmostEqual(rev, expected, delta=1)
         self.assertIn({"ids": [second], "reason": "chat_gap"}, ev)
 
-    def test_wake_suppresses_charged_due_when_gate_fails_but_keeps_exempt(self):
+    def test_wake_emits_defer_material_for_blocked_charged_due_then_quiet_after_digest(self):
         self.update_settings(daily_chat_max=0, chat_jitter_minutes=0, chat_ping=False,
                              reminder_echo=False, outing=False, quiet_hours="23:00-08:00")
-        self.add_via_apply(why="care", contract="echo", subject="预算外到期", revisit_at="now")
+        care = self.add_via_apply(why="care", contract="echo", subject="预算外到期", revisit_at="now")
+        # 预算挡住 due 的 charged 条目：wake 输出 work（含 defer 材料）叫醒 digest 去延后，而不是静默拖到次日 08:00
+        w1 = self.wake_line_at(self.t0)
+        self.assertTrue(w1.startswith("work "), w1)
+        self.assertEqual(self.wake_line_at(self.t0), w1, "wake must stay deterministic/read-only")
+        d = self.inproc_digest(now=self.t0)
+        self.assertEqual(d["due_count"], 0)
+        conn = self.followups_conn()
+        rev = conn.execute("SELECT revisit_at FROM followups WHERE id=?", (care,)).fetchone()[0]
+        conn.close()
+        self.assertAlmostEqual(rev, iso_ts("2026-12-25T08:00:00+08:00") + cadence.jitter_seconds(care, "2026-12-25", 90), delta=1)
+        # digest 已把它挪到次日后，wake 恢复 quiet，不空醒
         self.assertEqual(self.wake_line_at(self.t0), "quiet")
+        # 豁免正事到期仍然唤醒并出现在 due 里
         self.add_via_apply(why="utility", contract="notice", subject="豁免到期", revisit_at="now")
         self.assertTrue(self.wake_line_at(self.t0).startswith("work "))
