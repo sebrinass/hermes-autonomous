@@ -11,6 +11,13 @@ All notable changes to this project are documented in this file. This project fo
 - **Slow mood v1.2**: mood is auto-computed from real interaction (complaints, send errors, replies within 4h), uses `good`/`normal`/`low` with a 12-hour minimum dwell and a 24-hour signal window, exposes `tone_hint`, and ignores any model-supplied `mood` field in `apply`.
 - **Config & CLI**: new settings `daily_chat_max`, `chat_min_gap_minutes`, `chat_jitter_minutes`, `chat_ping`, `chat_ping_idle_hours`, `interests`, `outing_pool_max`, `share_weekly_caps`; new `setup` flags (`--interests`, `--daily-chat-max`, `--chat-ping/--no-chat-ping`, `--outing-pool-max`, `--chat-min-gap-minutes`, `--chat-jitter-minutes`, `--chat-ping-idle-hours`) and `interests` CLI/command. Schema migration adds `origin` and `share_kind` columns and backfills historical cron rows.
 
+## [1.1.1]
+
+- Emit a 32-character lowercase hex `delivery_id` as required by `bots.live_delivery`, and enforce the same format in the test bridge.
+- Re-exec `tune_cron.py` with Hermes' own venv Python when the calling interpreter lacks cron dependencies.
+- Exclude intent notices and `[Cronjob ...]` outputs from owner-message intake so they never look like owner replies.
+- Allow patch-level `plugin.yaml` version bumps in the prompt redline test.
+
 ## [1.1.0]
 
 - **Main-session consolidation**: default delivery is now canonical `Bot Chat` (`deliver_via: "bot_chat"`) through `bots.live_delivery` with `presentation="notice"`, storing the assistant's real settled reply. Direct `hermes send` remains available via explicit `deliver_via: "push"`.

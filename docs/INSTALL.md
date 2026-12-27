@@ -15,10 +15,10 @@ This guide covers deploying `hermes-autonomous` on a standard Hermes Agent insta
 1. Place the repository at `$HERMES_HOME/plugins/hermes-autonomous` (when `HERMES_HOME` is unset, it defaults to `~/.hermes`):
 
    ```bash
-   git clone <repo-url> ~/.hermes/plugins/hermes-autonomous
+   git clone https://github.com/sebrinass/hermes-autonomous.git ~/.hermes/plugins/hermes-autonomous
    ```
 
-   You may also install it with `hermes plugins install <repo-url>` and enable it in Hermes configuration. Enabling loads `plugin.yaml` (`name: hermes-autonomous`, `version: "1.2.0"`), registers `/followups`, and exposes `stay_silent`.
+   You may also install it with `hermes plugins install https://github.com/sebrinass/hermes-autonomous.git` and enable it in Hermes configuration. Enabling loads `plugin.yaml` (`name: hermes-autonomous`, `version: "1.2.0"`), registers `/followups`, and exposes `stay_silent`.
 
 2. Copy the two cron wrapper scripts into Hermes' script directory:
 

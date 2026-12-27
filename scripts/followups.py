@@ -9,10 +9,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import board  # noqa: E402
-from board import (connect, kv_get, kv_set, load_settings, now_ts, parse_time_spec,  # noqa: E402
-                   save_settings, set_silence, silence_until, to_iso)
+from board import (connect, load_settings, now_ts, parse_time_spec,  # noqa: E402
+                   save_settings, set_silence, silence_until)
 from gates import is_silenced  # noqa: E402
-from intake import known_owner_user_ids  # noqa: E402
 from review import apply_payload, build_digest  # noqa: E402
 from sender import hermes_command, send_items, send_ping  # noqa: E402
 from views import render_list as _list, render_log as _log  # noqa: E402

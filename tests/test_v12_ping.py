@@ -325,3 +325,14 @@ class TestV12Ping(TestEnv):
         d2 = self.inproc_digest(now=now)
         self.assertIsNone(d2["ping"])
         self.assertEqual(self.wake_line_at(now), "quiet")
+
+    def test_send_ping_refused_when_chat_ping_disabled(self):
+        self.update_settings(chat_ping=False, chat_jitter_minutes=0, chat_min_gap_minutes=0, cooldown_minutes=0)
+        self.set_bot_mode("settled", reply="不该发出")
+        r = self.inproc_ping("在吗")
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["refused"], "chat_ping_off")
+        self.assertEqual(self.bot_deliver_calls(), [])
+        conn = self.followups_conn()
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM events WHERE kind='send'").fetchone()[0], 0)
+        conn.close()

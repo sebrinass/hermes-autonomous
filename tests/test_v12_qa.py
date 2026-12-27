@@ -387,7 +387,7 @@ class TestV12QaPingMoodWake(TestEnv):
 
     def test_ambiguous_confirmed_charges_exactly_once_text_and_ping(self):
         self.update_settings(chat_jitter_minutes=0, chat_min_gap_minutes=0, cooldown_minutes=0,
-                             daily_chat_max=2, chat_ping=False, reminder_echo=False, outing=False, mood=False)
+                             daily_chat_max=2, chat_ping=True, reminder_echo=False, outing=False, mood=False)
         self.set_bot_mode("exception")
         fid = self.add_via_apply(why="care", contract="echo", subject="模糊递送文本", revisit_at="now")
         rt = self.inproc_send(fid, "异常但可能已递")
@@ -465,13 +465,13 @@ class TestV12QaPingMoodWake(TestEnv):
 
     def test_ping_cli_edges_no_window_forced_call_charges(self):
         self.update_settings(chat_jitter_minutes=0, chat_min_gap_minutes=0, cooldown_minutes=0,
-                             daily_chat_max=2, chat_ping=False, reminder_echo=False, outing=False, mood=False)
+                             daily_chat_max=2, chat_ping=True, reminder_echo=False, outing=False, mood=False)
         p_bad = self.run_cli("send", "--ping", "--ids", "", "--text", "带空ids也算同时给")
         self.assertEqual(p_bad.returncode, 2)
         self.assertEqual(json.loads(p_bad.stdout)["error"], "invalid args: --ping takes no --ids")
         p_empty = self.run_cli("send", "--ping", "--text", "  ")
         self.assertEqual(p_empty.returncode, 1)
-        # chat_ping=False 且无窗口时强行调用不崩；系统不硬拦窗口（prompt 限制），照常扣 charged 预算
+        # chat_ping=True 但不在窗口时强行调用不崩；系统不硬拦窗口（prompt 限制），照常扣 charged 预算
         self.set_bot_mode("settled", reply="刚忙完，你咋样")
         r1 = self.run_json("send", "--ping", "--text", "不在窗口强行闲聊一")
         self.assertTrue(r1["ok"] and r1["ping"], r1)

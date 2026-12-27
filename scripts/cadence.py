@@ -6,7 +6,7 @@ import math
 import random
 
 import board
-from board import int_setting, interests_list, kv_float, kv_json, kv_set, log_event, tzinfo  # noqa: F401
+from board import int_setting, kv_float, kv_json, kv_set, log_event, tzinfo  # noqa: F401
 from gates import day_start_ts, is_night, is_silenced
 from intake import last_owner_message_ts
 

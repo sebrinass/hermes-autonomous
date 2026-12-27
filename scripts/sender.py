@@ -9,8 +9,6 @@ from board import (contract_max, deliver_via, delivery_timeout, int_setting, kv_
 from gates import daily_counts, is_charged, send_block
 from pushlane import hermes_command, raw_send  # noqa: F401  (hermes_command re-exported for CLI/tests)
 
-SEND_TIMEOUT = 45
-
 
 def _record_error(conn, ids, error, now, commit=True):
     conn.execute("INSERT INTO send_errors (ts, ids, error) VALUES (?,?,?)",
@@ -250,6 +248,8 @@ def send_ping(conn, settings, text, now) -> dict:
     body = (text or "").strip()
     if not body:
         return {"ok": False, "error": "non-empty text is required"}
+    if not settings.get("chat_ping"):
+        return {"ok": False, "refused": "chat_ping_off", "error": "chat_ping is disabled"}
     blocked, reason = send_block(conn, settings, now)
     if blocked:
         return {"ok": False, "refused": reason, "error": f"blocked by gate: {reason}"}

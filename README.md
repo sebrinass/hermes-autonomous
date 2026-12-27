@@ -86,7 +86,7 @@ Settings live in `$HERMES_HOME/plugin-data/hermes-autonomous/settings.json` (def
 - `strict_owner_ids` (`False`): when `True`, only explicit `owner_ids` are treated as owner DMs.
 - `multi_channel` (`True`): enable multi-channel DM intake.
 - `reminder_echo` (`True`): watch system cron reminder fires for echo follow-ups.
-- `mood` (`False`): optional mood/tone and walk-interest switch. Enable with `setup --mood`.
+- `mood` (`False`): optional slow-mood switch. When enabled, `good`/`normal`/`low` tone hints are computed from real interaction (complaints, send errors, replies within 4 hours); it never affects walk windows or blocks reminder-type messages. Enable with `setup --mood`.
 - `outing` (`False`): optional spontaneous walk windows. Enable with `setup --outing`. Both `mood` and `outing` can be enabled together via `setup --mood --outing`.
 - `include_groups` (`False`): include group chats (off by default; only DM sessions by default).
 - `quiet_hours` (`"23:00-08:00"`): night window with zero proactive sends/wakes.
@@ -97,7 +97,7 @@ Settings live in `$HERMES_HOME/plugin-data/hermes-autonomous/settings.json` (def
 - `chat_min_gap_minutes` (`90`): minimum minutes between two charged (budget-counted) proactive sends/pings.
 - `chat_jitter_minutes` (`45`): deterministic per-item jitter (seconds-level) added to newly added or rescheduled charged follow-up times that are scheduled in the future; immediate `now` targets stay immediate (deferred charged items later get 0–90 min next-morning jitter / 15 min gap jitter in the digest).
 - `chat_ping` (`True`): allow no-item pure-chat pings; `chat_ping_idle_hours` (`6`) requires no two-way activity for that many hours before a ping window opens.
-- `interests` (`["天文与航天","科技与数码新闻","游戏与二次元","音乐与乐器","摄影与影像","生活见闻与冷知识"]`): long-term interest pool (max 20); accepts a list or comma/顿号 separated string. Used for deterministic walk `focus` selection.
+- `interests` (`["天文与航天","科技与数码新闻","游戏与二次元","音乐与乐器","摄影与影像","生活见闻与冷知识"]`): long-term interest pool (max 20); accepts a list or comma-separated string. Used for deterministic walk `focus` selection.
 - `outing_pool_max` (`6`): max active `origin=outing` items; older ones are closed with `outcome=evicted` when a new walk item is added.
 - `share_weekly_caps` (`{"repo": 1, "video": 2}`): per-`share_kind` 7-day creation caps for `share` items; over-cap adds are skipped with `reason=weekly_cap`.
 - `outing_max_per_day` (`3`): upper bound for planned walk windows per day (actual count is 0..max_per).
@@ -105,7 +105,7 @@ Settings live in `$HERMES_HOME/plugin-data/hermes-autonomous/settings.json` (def
 - `cron_lookback_hours` (`24`): lookback window for cron sessions; unhandled fires still expire after 6 hours.
 - `outing_salt` (`""`): salt for deterministic walk/ping plans; `setup` generates a random hex salt when empty.
 
-Set names either by editing `settings.json` or with `setup --assistant-name <name> --owner-name <name>` (plus `--interests "a,b,c"`, `--daily-chat-max`, `--chat-ping/--no-chat-ping`, `--outing-pool-max`, `--chat-min-gap-minutes`, `--chat-jitter-minutes`, `--chat-ping-idle-hours`). `followup-digest.py` reads `settings.json` read-only and substitutes both placeholders before printing review rules; missing or malformed settings silently fall back to `助手` / `主人`.
+Set names either by editing `settings.json` or with `setup --assistant-name <name> --owner-name <name>` (plus `--interests "a,b,c"`, `--daily-chat-max`, `--chat-ping/--no-chat-ping`, `--outing-pool-max`, `--chat-min-gap-minutes`, `--chat-jitter-minutes`, `--chat-ping-idle-hours`). `followup-digest.py` reads `settings.json` read-only and substitutes both placeholders before printing review rules; missing or malformed settings silently fall back to `助手` / `主人`. The bundled prompt (`prompts/review.md`) and CLI messages are written in Chinese; edit the prompt file to localize them.
 
 ## Migration from 1.1.x
 

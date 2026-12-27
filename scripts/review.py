@@ -8,7 +8,7 @@ import cadence
 import mainlane
 import mood
 from applylane import norm_contract as _norm_contract, process_adds, weekly_block
-from board import (DEFAULT_INTERESTS, add_note, cleanup_expired, close_row, contract_max,
+from board import (add_note, cleanup_expired, close_row, contract_max,
                    interests_list, kv_float, kv_get, kv_json, kv_set, log_event,
                    parse_time_spec, recent_notes, to_iso)
 from gates import daily_counts, held_reason, is_charged, is_night, item_due, open_outing_window, send_block
@@ -256,7 +256,3 @@ def apply_payload(conn, settings, data: dict, now: float) -> dict:
     return {"ok": True, "applied": {"added": added, "existing": existing, "closed": closed, "updated": updated,
                                      "notes": n_notes, "auto_snoozed": auto_snoozed, "evicted": evicted},
             "skipped": skipped}
-
-
-def board_close(conn, fid, outc) -> bool:
-    return close_row(conn, fid, outc)
