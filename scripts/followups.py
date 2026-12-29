@@ -185,7 +185,7 @@ def build_parser() -> argparse.ArgumentParser:
     nt = sub.add_parser("notes")
     nt.add_argument("action", nargs="?", default="list", choices=("list", "del", "delete", "clear-facts"))
     nt.add_argument("id", nargs="?")
-    nt.add_argument("--limit", type=int, default=50)
+    nt.add_argument("--limit", type=int, default=None)
     return p
 
 

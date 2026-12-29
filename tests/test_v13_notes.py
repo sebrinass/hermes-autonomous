@@ -1,6 +1,8 @@
 """v1.3 notes 分档：fact/pref、TTL、迁移、apply、CLI 与端到端生命周期。"""
 import datetime as dt
 import json
+import os
+import shutil
 import sqlite3
 
 try:
@@ -46,6 +48,56 @@ class TestV13NotesDB(TestEnv):
         conn2 = board.connect()
         self.assertEqual(conn2.execute("SELECT COUNT(*) FROM notes").fetchone()[0], 3)
         self.assertEqual(conn2.execute("SELECT kind FROM notes WHERE text='以后都提前说'").fetchone()[0], "pref")
+        conn2.close()
+
+    def test_fixture_copy_migration_keeps_old_notes_and_rows(self):
+        src = os.environ.get("HA_FIXTURE_DIR")
+        if not src or not os.path.isfile(os.path.join(src, "followups.db")):
+            self.skipTest("HA_FIXTURE_DIR not set")
+        data = self.home / "plugin-data" / "hermes-autonomous"
+        data.mkdir(parents=True, exist_ok=True)
+        dst = data / "followups.db"
+        shutil.copy2(os.path.join(src, "followups.db"), dst)  # 只改临时副本，绝不动 fixture 原件
+        raw = sqlite3.connect(str(dst))
+        tabs = {r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        before_fu = raw.execute("SELECT COUNT(*) FROM followups").fetchone()[0]
+        self.assertGreater(before_fu, 0)
+        legacy_cols = {r[1] for r in raw.execute("PRAGMA table_info(notes)").fetchall()} if "notes" in tabs else set()
+        if "notes" not in tabs:
+            # 模拟 1.2 旧库：fixture 本身无 notes 表时补建旧结构并写入旧备注
+            raw.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, text TEXT)")
+            raw.execute("INSERT INTO notes (ts, text) VALUES (?,?)", (self.t0 - 7200, "旧库事实甲"))
+            raw.execute("INSERT INTO notes (ts, text) VALUES (?,?)", (self.t0 - 3600, "旧库事实乙"))
+            raw.commit()
+        legacy_rows = [(r[0], r[1]) for r in raw.execute("SELECT id, text FROM notes ORDER BY id").fetchall()]
+        self.assertTrue(legacy_rows)
+        raw.close()
+
+        conn = board.connect()
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(notes)").fetchall()}
+        self.assertIn("kind", cols)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM followups").fetchone()[0], before_fu)
+        got = conn.execute("SELECT id, text, kind FROM notes ORDER BY id").fetchall()
+        self.assertEqual([(r[0], r[1]) for r in got], legacy_rows)  # 不丢行、id 不变
+        if "kind" not in legacy_cols:
+            self.assertEqual({r[2] for r in got}, {"fact"})
+        self.assertEqual({x["text"] for x in board.list_notes(conn)}, {t for _, t in legacy_rows})
+        kept = board.recent_notes(conn, 12, {"timezone": "Asia/Shanghai"}, self.t0)
+        for _, text in legacy_rows:
+            if text.startswith("旧库事实"):
+                self.assertTrue(any(line.endswith(" " + text) and not line.startswith("[") for line in kept), kept)
+        self.assertTrue(board.add_note(conn, "迁移后偏好", self.t0, kind="pref"))
+        conn.commit()
+        conn.close()
+
+        # 重复打开幂等：不重复 ALTER 报错、不丢旧行、followups 行数不变
+        conn2 = board.connect()
+        self.assertEqual(conn2.execute("SELECT COUNT(*) FROM followups").fetchone()[0], before_fu)
+        self.assertEqual(conn2.execute("SELECT COUNT(*) FROM notes").fetchone()[0], len(legacy_rows) + 1)
+        kinds = {r[0]: r[1] for r in conn2.execute("SELECT text, kind FROM notes").fetchall()}
+        self.assertEqual(kinds.get("迁移后偏好"), "pref")
+        for _, text in legacy_rows:
+            self.assertIn(text, kinds)
         conn2.close()
 
     def test_add_note_kinds_normalize_dedupe_and_cap(self):
@@ -233,6 +285,17 @@ class TestV13NotesApplyDigest(TestEnv):
         tpl_notes = d["usage"]["apply_template"]["notes"]
         self.assertTrue(any(isinstance(x, str) and x for x in tpl_notes))
         self.assertTrue(any(isinstance(x, dict) and x.get("kind") == "pref" and x.get("text") for x in tpl_notes))
+        # 模板示例照抄进 apply 必须能直接跑通：字符串落 fact、pref 对象落 pref
+        from_tpl = self.inproc_apply({"notes": tpl_notes})
+        self.assertTrue(from_tpl["ok"], from_tpl)
+        self.assertEqual(from_tpl["applied"]["notes"], 2)
+        self.assertFalse([s for s in from_tpl["skipped"] if s.get("where") == "notes"])
+        conn = self.followups_conn()
+        kinds = {r[0]: r[1] for r in conn.execute("SELECT text, kind FROM notes").fetchall()}
+        conn.close()
+        self.assertEqual(kinds.get(tpl_notes[0]), "fact")
+        pref_tpl = next(x for x in tpl_notes if isinstance(x, dict))
+        self.assertEqual(kinds.get(pref_tpl["text"]), "pref")
 
 
 class TestV13NotesCli(TestEnv):
@@ -269,6 +332,31 @@ class TestV13NotesCli(TestEnv):
         conn = self.followups_conn()
         self.assertEqual([(r[0], r[1]) for r in conn.execute("SELECT text, kind FROM notes").fetchall()],
                          [("命令行偏好", "pref")])
+        conn.close()
+
+    def test_notes_cli_lists_all_by_default_and_honors_limit(self):
+        conn = self.followups_conn()
+        for i in range(60):
+            self.assertTrue(board.add_note(conn, f"批量备注{i:02d}", self.t0 + i))
+        conn.commit()
+        conn.close()
+        p = self.run_cli("notes")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("备注 60 条", p.stdout)
+        self.assertIn("批量备注00", p.stdout)  # 最早一条也必须在（默认打印全部，不受 list_notes 默认 50 限制）
+        self.assertIn("批量备注59", p.stdout)
+        p3 = self.run_cli("notes", "list", "--limit", "3")
+        self.assertEqual(p3.returncode, 0, p3.stderr)
+        self.assertIn("备注 3 条", p3.stdout)
+        self.assertIn("批量备注59", p3.stdout)
+        self.assertNotIn("批量备注00", p3.stdout)
+        # 非法 id 删除：not found + 非零退出码，且不误删任何行
+        for bad in ("abc", "999999", ""):
+            pbad = self.run_cli("notes", "del", bad)
+            self.assertNotEqual(pbad.returncode, 0, pbad.stdout)
+            self.assertIn("not found", pbad.stdout)
+        conn = self.followups_conn()
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0], 60)
         conn.close()
 
 

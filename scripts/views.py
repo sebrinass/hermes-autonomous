@@ -69,7 +69,8 @@ def notes_cli(args, settings) -> int:
             conn.commit()
             print(f"deleted {cur.rowcount}")
             return 0
-        print(render_notes(settings, list_notes(conn, getattr(args, "limit", 50))))
+        lim = getattr(args, "limit", None)
+        print(render_notes(settings, list_notes(conn, 1000000000 if lim is None else lim)))
         return 0
     finally:
         conn.close()
