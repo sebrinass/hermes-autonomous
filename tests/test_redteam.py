@@ -35,7 +35,7 @@ class TestPromptCliConsistency(TestEnv):
         allowed = {
             "id", "action", "outcome", "next", "why", "contract", "subject", "quote",
             "hint", "revisit_at", "fire_id", "source", "source_ref", "key", "decisions",
-            "add", "notes", "mood", "code", "origin", "share_kind",
+            "add", "notes", "mood", "code", "origin", "share_kind", "text", "kind",
         }
 
         def walk(obj):

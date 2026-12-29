@@ -9,6 +9,8 @@ import time
 import uuid
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+from notes import add_note, delete_note, init_notes, list_notes, recent_notes  # noqa: E402,F401
 DEFAULT_INTERESTS = ["天文与航天", "科技与数码新闻", "游戏与二次元", "音乐与乐器", "摄影与影像", "生活见闻与冷知识"]
 DEFAULTS = {
     "assistant_name": "助手",
@@ -39,7 +41,7 @@ DEFAULTS = {
     "share_weekly_caps": {"repo": 1, "video": 2},
     "cron_lookback_hours": 24,
     "outing_salt": "",
-    "strict_owner_ids": False,
+    "strict_owner_ids": False, "notes_fact_days": 14, "notes_pref_days": 30,
 }
 COLUMNS = {"key": "TEXT", "why": "TEXT", "contract": "TEXT DEFAULT 'notice'", "subject": "TEXT", "quote": "TEXT", "hint": "TEXT", "revisit_at": "REAL", "status": "TEXT DEFAULT 'active'",
            "outcome": "TEXT", "created_at": "REAL", "sent_at": "REAL", "last_sent_at": "REAL", "sent_msg_id": "TEXT", "sent_text": "TEXT", "sends": "INTEGER DEFAULT 0",
@@ -149,10 +151,10 @@ def init_db(conn: sqlite3.Connection) -> None:
     CREATE INDEX IF NOT EXISTS idx_followups_status_rev ON followups(status, revisit_at);
     CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS seen_fires (fire_id TEXT PRIMARY KEY, seen_at REAL);
-    CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, text TEXT);
     CREATE TABLE IF NOT EXISTS send_errors (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, ids TEXT, error TEXT);
     CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, detail TEXT);
     """)
+    init_notes(conn)
     existing = {r[1] for r in conn.execute("PRAGMA table_info(followups)")}
     had_exp, had_origin = "expires_at" in existing, "origin" in existing
     for col, decl in COLUMNS.items():
@@ -273,20 +275,6 @@ def log_event(conn, kind, detail, now) -> None:
 def cleanup_expired(conn, now) -> int:
     cur = conn.execute("UPDATE followups SET status='closed', outcome='expired' WHERE status='active' AND expires_at IS NOT NULL AND expires_at < ?", (now,))
     return cur.rowcount
-def add_note(conn, text, now) -> bool:
-    s = str(text or "").strip()
-    if not s:
-        return False
-    conn.execute("INSERT INTO notes (ts, text) VALUES (?,?)", (now, s[:200]))
-    conn.execute("DELETE FROM notes WHERE id NOT IN (SELECT id FROM notes ORDER BY id DESC LIMIT 200)")
-    return True
-def recent_notes(conn, limit=12, settings=None) -> list:
-    rows = conn.execute("SELECT ts, text FROM notes ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    out = []
-    for r in reversed(rows):
-        d = dt.datetime.fromtimestamp(r["ts"], tz=tzinfo(settings or load_settings()))
-        out.append(f"{d:%m-%d %H:%M} {r['text']}")
-    return out
 def close_row(conn, fid: int, outcome: str) -> bool:
     cur = conn.execute("UPDATE followups SET status='closed', outcome=? WHERE id=? AND status='active'", (outcome, fid))
     return cur.rowcount > 0

@@ -1,7 +1,8 @@
-"""只读文本视图：log / list 的人类可读输出。"""
+"""只读文本视图与备注 CLI 渲染：log / list / notes。"""
+import datetime as dt
 import json
 
-from board import connect, to_iso
+from board import connect, delete_note, list_notes, to_iso, tzinfo
 
 
 def render_log(settings, now, n: int) -> str:
@@ -40,3 +41,35 @@ def render_list(settings, now, show_all: bool) -> str:
         out.append(f"#{r['id']} [{r['status']}/{r['why']}/{r['contract']}] 下次 {to_iso(r['revisit_at'], settings)} 已发 {r['sends'] or 0} 次 outcome={r['outcome'] or '-'} | {r['subject']}")
     conn.close()
     return "\n".join(out)
+
+
+def render_notes(settings, rows) -> str:
+    if not rows:
+        return "无备注"
+    out = [f"备注 {len(rows)} 条："]
+    for r in rows:
+        when = "-"
+        if r.get("ts") is not None:
+            when = dt.datetime.fromtimestamp(float(r["ts"]), tz=tzinfo(settings)).strftime("%Y-%m-%d %H:%M")
+        out.append(f"#{r['id']} [{r['kind']}] {when} {r['text']}")
+    return "\n".join(out)
+
+
+def notes_cli(args, settings) -> int:
+    conn = connect()
+    try:
+        action = getattr(args, "action", "list") or "list"
+        if action in ("del", "delete"):
+            ok = delete_note(conn, getattr(args, "id", None))
+            conn.commit()
+            print("ok" if ok else "not found")
+            return 0 if ok else 1
+        if action == "clear-facts":
+            cur = conn.execute("DELETE FROM notes WHERE LOWER(TRIM(COALESCE(kind,'fact')))<>'pref'")
+            conn.commit()
+            print(f"deleted {cur.rowcount}")
+            return 0
+        print(render_notes(settings, list_notes(conn, getattr(args, "limit", 50))))
+        return 0
+    finally:
+        conn.close()

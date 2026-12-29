@@ -10,6 +10,7 @@ Licensed under the MIT License (see `LICENSE`). Originally inspired by and forke
 - **Reminder echo follow-ups capped at 1 check-in with reply auto-close**: cron reminder fires become `echo` items that start with `sends=1` and get at most one plugin follow-up (`max_checks` auto-close); owner replies close via `accepted`. Plugin echo echoes (`botchat:` receipts) are protected from false `already_covered` self-closure.
 - **Optional mood switch (slow, auto-computed)**: `mood` is off by default. When enabled, `good`/`normal`/`low` states are derived from real interaction (complaints, send errors, owner replies within 4 hours), persist with a 12-hour minimum dwell and 24-hour signal window, only nudge tone hints—never block `utility`/`echo` business, never expose numeric scores, and ignore model-supplied `mood` fields in `apply`.
 - **Spontaneous probabilistic read-only walks with interest roulette and a bounded outing pool**: `outing` is off by default. Deterministic salted day plans open non-check-in windows; digest adds a deterministic `focus` drawn from the long-term `interests` pool, recent shares, and weekly caps. Read-only web exploration brings back at most one real finding (`origin=outing`, `share_kind`), shared once (`notice`) immediately or in 1–2 days, with 2-day expiry, `share_weekly_caps` (repo 1 / video 2 per 7 days) and an `outing_pool_max` (6) active pool that evicts the oldest walk items (`outcome=evicted`).
+- **Typed notes with expiry**: `notes` records are split into short-lived facts (`kind="fact"`, default, 14-day TTL) and long-lived preferences (`kind="pref"`, 30-day TTL, recorded only when the owner explicitly phrases a long-term preference). `recent_notes` filters expired entries before handing them back to the reviewer (`fact` shows as `MM-DD HH:MM text`, `pref` shows as `[长期偏好·MM-DD 记] text`); one-off remarks are handled within the turn instead of being stored as permanent rules.
 - **Daily cadence budget & pure-chat pings**: non-business sends (`care`, `curiosity`, `share`, pings) are capped by `daily_chat_max` (2, 0–2) with a `chat_min_gap_minutes` (90) gap; `utility` items and cron reminder echoes (`origin=cron`) are exempt. `digest.chat_budget` reports the budget and due charged items are deferred rather than dropped; when the gate blocks charged due items, `wake.py` emits a `defer` material so the digest runs once to reschedule them (next day's quiet-hours end + 0–90 min jitter, or gap + 60 s + jitter) instead of holding them until the next 08:00 reset; expired active items likewise trigger one `expire` cleanup wake. When idle and within a deterministic daily window (`digest.ping`), `send --ping --text "..."` can deliver a short chat ping without creating a follow-up item.
 
 ## Architecture
@@ -104,6 +105,8 @@ Settings live in `$HERMES_HOME/plugin-data/hermes-autonomous/settings.json` (def
 - `outing_min_gap_hours` (`4`): minimum hours between consumed walk windows.
 - `cron_lookback_hours` (`24`): lookback window for cron sessions; unhandled fires still expire after 6 hours.
 - `outing_salt` (`""`): salt for deterministic walk/ping plans; `setup` generates a random hex salt when empty.
+- `notes_fact_days` (`14`): TTL in days for short-lived `fact` notes; expired facts are no longer shown to the reviewer.
+- `notes_pref_days` (`30`): TTL in days for long-lived `pref` notes; expired preferences must be stated again explicitly.
 
 Set names either by editing `settings.json` or with `setup --assistant-name <name> --owner-name <name>` (plus `--interests "a,b,c"`, `--daily-chat-max`, `--chat-ping/--no-chat-ping`, `--outing-pool-max`, `--chat-min-gap-minutes`, `--chat-jitter-minutes`, `--chat-ping-idle-hours`). `followup-digest.py` reads `settings.json` read-only and substitutes both placeholders before printing review rules; missing or malformed settings silently fall back to `助手` / `主人`. The bundled prompt (`prompts/review.md`) and CLI messages are written in Chinese; edit the prompt file to localize them.
 
@@ -112,6 +115,10 @@ Set names either by editing `settings.json` or with `setup --assistant-name <nam
 - Existing `followups.db` is upgraded in place: `origin` (default `chat`) and `share_kind` columns are added; historical rows with `source='cron'` or `source_ref LIKE 'cronfire:%'` are backfilled to `origin='cron'`, others stay `chat`. No rows are deleted.
 - `share` default expiry becomes 2 days (existing rows keep their stored `expires_at`).
 - New settings fall back to defaults when absent, so existing `settings.json` files continue to work.
+
+## Migration from 1.2.x
+
+- Existing `followups.db` is upgraded in place: the `notes` table gains `kind TEXT DEFAULT 'fact'` via `ALTER TABLE`; legacy notes stay and are treated as `fact` notes. `notes_fact_days` / `notes_pref_days` fall back to `14` / `30` when absent or malformed.
 
 ## Usage
 
@@ -123,6 +130,7 @@ Set names either by editing `settings.json` or with `setup --assistant-name <nam
   - `send --ids <ids> --text "..."` — deliver follow-up intents (`--next`, `--text-file`); charged sends pass the daily budget/gap gate.
   - `send --ping --text "..."` — deliver a no-item pure-chat ping (`--ping` takes no `--ids`; requires `chat_ping` and the same budget/gap gate).
   - `list` / `log` — inspect active/all board items and recent sends/closes/errors.
+  - `notes` / `notes list` — list stored notes (`#id [kind] local-time text`); `notes del <id>` deletes one (prints `not found` and exits non-zero when missing); `notes clear-facts` removes all `fact` notes while keeping `pref` preferences.
   - `doctor` — check `state.db` tables, `deliver_via`, `bot_chat_bridge_available`, and new settings summaries (`interests`, `daily_chat_max`, `chat_ping`) (emits a soft `hint` to use `push` if the bridge is missing, without failing `ok`).
   - `silence` (`--for 2h` / `--until ...` / `--owner-resume`) — temporary silence.
   - `close <ids...>` / `cleanup` (`--older-than 3d`) — close items or clean old `curiosity` items.

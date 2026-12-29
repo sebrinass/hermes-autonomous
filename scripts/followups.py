@@ -14,7 +14,7 @@ from board import (connect, load_settings, now_ts, parse_time_spec,  # noqa: E40
 from gates import is_silenced  # noqa: E402
 from review import apply_payload, build_digest  # noqa: E402
 from sender import hermes_command, send_items, send_ping  # noqa: E402
-from views import render_list as _list, render_log as _log  # noqa: E402
+from views import notes_cli as _notes_cli, render_list as _list, render_log as _log  # noqa: E402
 
 
 def _emit(obj) -> None:
@@ -182,6 +182,10 @@ def build_parser() -> argparse.ArgumentParser:
     ip.add_argument("text", nargs="*")
     cl = sub.add_parser("cleanup")
     cl.add_argument("--older-than", default="3d")
+    nt = sub.add_parser("notes")
+    nt.add_argument("action", nargs="?", default="list", choices=("list", "del", "delete", "clear-facts"))
+    nt.add_argument("id", nargs="?")
+    nt.add_argument("--limit", type=int, default=50)
     return p
 
 
@@ -236,6 +240,8 @@ def main(argv=None) -> int:
             conn.close()
         _emit(res)
         return 0 if res.get("ok") else 1
+    if args.cmd == "notes":
+        return _notes_cli(args, settings)
     if args.cmd == "interests":
         return _interests(args, settings)
     if args.cmd == "setup":

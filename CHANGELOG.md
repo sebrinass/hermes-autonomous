@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file. This project follows semantic versioning and is licensed under the MIT License.
 
+## [1.3.0]
+
+- **Typed notes with TTL**: fixed a one-off "not today" remark being generalized into a permanent rule. `notes` now carry a `kind` column (`fact` default, `pref`); legacy rows migrate in place to `fact`. `add_note(conn, text, now, kind="fact")` normalizes unknown kinds to `fact` and refreshes the timestamp of an existing same-kind/same-text row instead of duplicating it. `recent_notes(conn, limit=12, settings=None, now=None)` filters by TTL (`notes_fact_days` 14 days for `fact`, `notes_pref_days` 30 days for `pref`; malformed values fall back to defaults), then returns the most recent entries in chronological order: `MM-DD HH:MM text` for facts and `[长期偏好·MM-DD 记] text` for preferences. New helpers `list_notes` and `delete_note`.
+- **Apply / digest**: `apply.notes` accepts plain strings (`fact`) or `{"text", "kind"}` objects (invalid items go to `skipped`, unknown kinds normalize to `fact`); `digest` adds a `notes_legend` line and a typed `usage.apply_template.notes` example.
+- **CLI & prompt**: new `followups.py notes [list]`, `notes del <id>` and `notes clear-facts`; `prompts/review.md` spells out three tiers (one-off → no notes, `fact` 14 days, `pref` 30 days only with explicit long-term wording) and keeps reminder-echo follow-ups for fitness/training cron fires unless an explicit `kind=pref` preference exists or the owner already replied / agreed on a new time that turn.
+
 ## [1.2.0]
 
 - **Daily chat cadence budget**: non-business proactive sends/pings are capped at `daily_chat_max` (2, clamped 0–2) with a `chat_min_gap_minutes` (90) minimum gap. `utility` items and cron reminder echoes (`origin=cron`) are exempt; `care`/`curiosity`/`share`/pings are charged. `send` refuses over-budget sends with `daily_budget` / `chat_gap`; `digest` exposes `chat_budget` and defers due charged items instead of dropping them. `wake.py` emits a read-only `defer` material when the gate blocks due charged items (so deferral and jitter run the same day instead of firing at next-day 08:00 sharp) and an `expire` material for overdue active rows; `share_weekly_caps`, `daily_chat_max` and other numeric settings tolerate malformed values; immediate `now` targets are not jittered; ambiguous deliveries confirmed later are charged exactly once and failed queued sends clear their placeholder receipt fields.

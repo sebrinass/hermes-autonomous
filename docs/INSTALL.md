@@ -18,7 +18,7 @@ This guide covers deploying `hermes-autonomous` on a standard Hermes Agent insta
    git clone https://github.com/sebrinass/hermes-autonomous.git ~/.hermes/plugins/hermes-autonomous
    ```
 
-   You may also install it with `hermes plugins install https://github.com/sebrinass/hermes-autonomous.git` and enable it in Hermes configuration. Enabling loads `plugin.yaml` (`name: hermes-autonomous`, `version: "1.2.0"`), registers `/followups`, and exposes `stay_silent`.
+   You may also install it with `hermes plugins install https://github.com/sebrinass/hermes-autonomous.git` and enable it in Hermes configuration. Enabling loads `plugin.yaml` (`name: hermes-autonomous`, `version: "1.3.0"`), registers `/followups`, and exposes `stay_silent`.
 
 2. Copy the two cron wrapper scripts into Hermes' script directory:
 
@@ -85,8 +85,10 @@ Edit `$HERMES_HOME/plugin-data/hermes-autonomous/settings.json`, or use `scripts
 - Cadence budget: `daily_chat_max` (`2`, clamped `0..2`) caps daily non-business sends/pings; `chat_min_gap_minutes` (`90`) sets the minimum gap between charged sends; `chat_jitter_minutes` (`45`) adds deterministic jitter to charged follow-up times scheduled in the future (immediate `now` targets are not delayed). `utility` items and cron reminder echoes (`origin=cron`) are exempt. When the budget or gap blocks due charged items, the read-only wake emits a `defer` material and the next digest reschedules them to the next quiet-hours end + 0–90 min jitter (or gap + 60 s + jitter), spreading next-day sends instead of firing at 08:00 sharp; expired active items similarly trigger an `expire` cleanup wake. Use `setup --daily-chat-max`, `--chat-min-gap-minutes`, `--chat-jitter-minutes`.
 - Pure-chat pings: `chat_ping` (`true`), `chat_ping_idle_hours` (`6`); toggle with `setup --chat-ping/--no-chat-ping`, `--chat-ping-idle-hours`; send via `followups.py send --ping --text "..."` only when `digest.ping.go` is true.
 - Interests & outing pool: `interests` (default `["天文与航天","科技与数码新闻","游戏与二次元","音乐与乐器","摄影与影像","生活见闻与冷知识"]`, max 20; `setup --interests "a,b,c"` or `/followups interests list|add|remove|reset`), `outing_pool_max` (`6`, `setup --outing-pool-max`), `share_weekly_caps` (`{"repo": 1, "video": 2}` per 7 days). `share` items now expire after 2 days; walk items use `origin=outing` and `share_kind`, and the oldest active walk item is evicted (`outcome=evicted`) when the pool is full.
+- Notes & TTL: `notes` records are typed — `kind=fact` (default) for short-lived continuity facts with a 14-day TTL (`notes_fact_days`), and `kind=pref` for long-lived preferences with a 30-day TTL (`notes_pref_days`), recorded only when the owner explicitly states a long-term preference. Expired notes are filtered out before reaching the reviewer; malformed TTL values fall back to `14` / `30`. Inspect or prune with `followups.py notes` / `notes list`, `notes del <id>`, `notes clear-facts`.
 - Windows, caps, and owner ids: `quiet_hours` (`"23:00-08:00"`), `cooldown_minutes` (`25`), `capture_interval_minutes` (`45`), `share_daily_max` (`2`), `owner_ids` (`[]`), `strict_owner_ids` (`false`), `timezone`.
 - Migration from 1.1.x: `followups.db` is upgraded in place with `origin` and `share_kind` columns; historical rows with `source='cron'` or `source_ref LIKE 'cronfire:%'` are backfilled to `origin='cron'` (others `chat`), no rows are deleted; absent settings fall back to the new defaults. See `CHANGELOG.md`.
+- Migration from 1.2.x: opening the database automatically adds the `notes.kind` column (`ALTER TABLE notes ADD COLUMN kind TEXT DEFAULT 'fact'`); existing notes are kept and treated as `fact`. No manual step is required.
 
 ## 6. Verify operation
 
@@ -101,7 +103,7 @@ Edit `$HERMES_HOME/plugin-data/hermes-autonomous/settings.json`, or use `scripts
 2. **Switch delivery or code back**:
    - To revert only delivery to direct push while keeping this code: set `"deliver_via": "push"` and a valid `dm_target` in `settings.json`.
    - To revert code fully: restore your backed-up plugin directory to `~/.hermes/plugins/hermes-autonomous/`, restore backed-up `followup-digest.py` and `followup-wake.py` into `~/.hermes/scripts/`, and restore `settings.json` from `$HERMES_HOME/plugin-data/hermes-autonomous/`.
-3. **Database compatibility**: migrations only add columns/defaults (`origin`, `share_kind`) and do not drop legacy columns; historical rows are backfilled to `origin=cron` where `source='cron'` or `source_ref LIKE 'cronfire:%'`, others stay `chat`. If rolling back to much older code and seeing schema issues, restore the pre-upgrade `followups.db` snapshot (including WAL/SHM files if present).
+3. **Database compatibility**: migrations only add columns/defaults (`origin`, `share_kind`, `notes.kind`) and do not drop legacy columns; historical rows are backfilled to `origin=cron` where `source='cron'` or `source_ref LIKE 'cronfire:%'`, others stay `chat`; legacy notes become `kind='fact'`. If rolling back to much older code and seeing schema issues, restore the pre-upgrade `followups.db` snapshot (including WAL/SHM files if present).
 4. Re-run `followups.py doctor` and `list` to confirm normal operation.
 
 ## 8. Running tests offline

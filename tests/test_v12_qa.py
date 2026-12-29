@@ -862,8 +862,9 @@ class TestV12QaDocsAndCLI(TestEnv):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         install = (ROOT / "docs" / "INSTALL.md").read_text(encoding="utf-8")
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        for txt in (install, changelog):
-            self.assertIn("1.2.0", txt)
+        self.assertIn("1.3.0", install)
+        self.assertIn("## [1.3.0]", changelog)
+        self.assertIn("## [1.2.0]", changelog)
         for snippet in ("`daily_chat_max` (`2`", "`chat_min_gap_minutes` (`90`", "`chat_jitter_minutes` (`45`",
                         "`chat_ping_idle_hours` (`6`", "`outing_pool_max` (`6`", '{"repo": 1, "video": 2}', "`share_daily_max` (`2`"):
             self.assertIn(snippet, readme, snippet)

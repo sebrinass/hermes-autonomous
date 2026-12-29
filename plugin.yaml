@@ -1,6 +1,6 @@
 name: hermes-autonomous
-version: "1.2.0"
-description: "Proactive companion: main Bot Chat delivery, 30-min backoff monitor, reminder echo follow-ups, daily chat cadence budget, pure-chat pings, interest-roulette walks and automatic slow mood."
+version: "1.3.0"
+description: "Proactive companion: main Bot Chat delivery, 30-min backoff monitor, reminder echo follow-ups, daily chat cadence budget, pure-chat pings, interest-roulette walks, automatic slow mood, and typed notes with fact/pref expiry."
 author: "sebrinass & xiaok"
 requires_hermes: ">=0.22.2"
 provides_commands:

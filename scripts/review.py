@@ -16,6 +16,9 @@ from intake import fetch_messages, find_cron_fires, owner_messages_between
 
 WHY_CHOICES = ("care", "utility", "curiosity", "share")
 DEFAULT_SALT = "hermes-autonomy-default-salt"
+NOTES_LEGEND = ("notes 两档：fact 短期事实（默认字符串或 {\"text\":\"...\",\"kind\":\"fact\"}）带日期记，14 天后自动不再提示；"
+                "pref 长期偏好仅在主人原话明确说“以后/以后都/每次都/永远/一直”时用 {\"text\":\"...\",\"kind\":\"pref\"} 记，"
+                "30 天后自动失效、需再次明确才续期；一次性“今天不用/这次别问”不写 notes。")
 
 
 def build_digest(conn, settings, now: float, hours=None) -> dict:
@@ -126,7 +129,7 @@ def build_digest(conn, settings, now: float, hours=None) -> dict:
         "apply_template": {
             "decisions": [{"id": 0, "action": "close(已回复闭环)|silent(暂不发改时间)|update(仅修正分类或时间)", "outcome": "accepted", "next": "no|30m|1h|4h|8h|1d", "contract": "echo 或 notice（仅在需要修正条目分类时填）", "why": "care/utility/curiosity/share（可选，需改分类时填）"}],
             "add": [{"why": "care|utility|curiosity|share", "contract": "echo|notice", "subject": "简短标题", "quote": "原话可选", "hint": "怎么提", "revisit_at": "now|1h|4h|+1d|+2d", "fire_id": "仅来自cron_fires时填", "origin": "outing|chat（可选，出门见闻填 outing）", "share_kind": "repo|video|news|other（可选，share 时填）"}],
-            "notes": ["可选一句话"],
+            "notes": ["可选一条短期事实（带日期）", {"text": "可选长期偏好，仅当主人原话明确说以后都…时填", "kind": "pref"}],
         },
         "silence_example": f'{cli} silence --for 4h --reason "他说别发了"',
     }
@@ -142,7 +145,8 @@ def build_digest(conn, settings, now: float, hours=None) -> dict:
         "mode": mode, "may_send": may_send, "hold_all_reason": g_reason, "night": is_night(settings, now),
         "cooling": cooling, "settings_view": sview, "usage": usage, "new_messages": len(msgs), "messages": msgs,
         "cron_fires": fire_json, "followups": items, "due_count": due_count, "mood": mview, "outing": outing,
-        "ping": ping, "chat_budget": chat_budget, "notes": recent_notes(conn, 12, settings), "daily": dcount,
+        "ping": ping, "chat_budget": chat_budget, "notes": recent_notes(conn, 12, settings, now),
+        "notes_legend": NOTES_LEGEND, "daily": dcount,
     }
 
 
@@ -246,10 +250,16 @@ def apply_payload(conn, settings, data: dict, now: float) -> dict:
         skipped.append({"where": "notes", "error": "notes must be a list"})
     if isinstance(notes, list):
         for j, t in enumerate(notes[:3]):
-            if isinstance(t, str) and t.strip():
-                n_notes += 1 if add_note(conn, t, now) else 0
+            if isinstance(t, str):
+                text, kind = t, "fact"
+            elif isinstance(t, dict):
+                text, kind = t.get("text"), t.get("kind", "fact")
             else:
-                skipped.append({"where": "notes", "index": j, "error": "note must be non-empty str"})
+                text, kind = None, "fact"
+            if isinstance(text, str) and text.strip():
+                n_notes += 1 if add_note(conn, text, now, kind=kind) else 0
+            else:
+                skipped.append({"where": "notes", "index": j, "error": "note must be non-empty str or {text, kind}"})
     log_event(conn, "apply", {"added": added, "closed": closed, "updated": updated,
                               "skipped": len(skipped), "evicted": evicted}, now)
     conn.commit()

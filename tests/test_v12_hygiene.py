@@ -30,7 +30,7 @@ class TestV12Hygiene(TestEnv):
 
     def test_plugin_version_scripts_limits_and_docs_sync(self):
         plug = (ROOT / "plugin.yaml").read_text(encoding="utf-8")
-        self.assertIn('version: "1.2.0"', plug)
+        self.assertIn('version: "1.3.0"', plug)
         self.assertNotIn("update_url", plug)
         scripts = sorted((ROOT / "scripts").glob("*.py"))
         self.assertTrue(any(p.name == "cadence.py" for p in scripts))
@@ -42,16 +42,19 @@ class TestV12Hygiene(TestEnv):
         install = (ROOT / "docs" / "INSTALL.md").read_text(encoding="utf-8")
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         keys = ("daily_chat_max", "chat_min_gap_minutes", "chat_jitter_minutes", "chat_ping",
-                "chat_ping_idle_hours", "interests", "outing_pool_max", "share_weekly_caps")
+                "chat_ping_idle_hours", "interests", "outing_pool_max", "share_weekly_caps",
+                "notes_fact_days", "notes_pref_days")
         for k in keys:
             self.assertIn(k, readme, f"README missing {k}")
             self.assertIn(k, install, f"INSTALL missing {k}")
-        for kw in ("send --ping", "interests", "origin", "share_kind", "mood"):
+        for kw in ("send --ping", "interests", "origin", "share_kind", "mood", "notes del"):
             self.assertIn(kw, readme)
+        self.assertIn("## [1.3.0]", changelog)
         self.assertIn("## [1.2.0]", changelog)
-        self.assertIn("1.2.0", install)
+        self.assertIn("1.3.0", install)
         self.assertIn("send --ping", install)
         self.assertIn("interests", install)
+        self.assertIn("notes del", install)
 
     def test_expected_prompt_shell_line_only_prohibition(self):
         text = (ROOT / "prompts" / "review.md").read_text(encoding="utf-8")
